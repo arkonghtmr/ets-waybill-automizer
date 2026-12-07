@@ -1,0 +1,6 @@
+.DS_Store
+*.zip
+.venv/
+logs/
+__pycache__/
+*.pyc

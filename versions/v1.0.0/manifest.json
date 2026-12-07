@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "ЕТС — Автозаполнение дежурных ПЛ и Заданий",
+  "version": "1.0.0",
+  "description": "Заполняет дежурные путевые листы в ЕТС (только Сохранить), фильтрует просроченные задания и проверяет обновления с GitHub прямо в активной вкладке.",
+  "icons": {
+    "64": "icon.png"
+  },
+  "action": {
+    "default_title": "Открыть панель автозаполнения ПЛ",
+    "default_icon": {
+      "64": "icon.png"
+    }
+  },
+  "host_permissions": [
+    "https://api.github.com/*",
+    "https://raw.githubusercontent.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://ets.mos.ru/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "panel.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "github.json"
+      ],
+      "matches": [
+        "https://ets.mos.ru/*"
+      ]
+    }
+  ]
+}

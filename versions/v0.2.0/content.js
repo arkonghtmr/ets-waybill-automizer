@@ -1,0 +1,1142 @@
+(() => {
+  if (window.__ETS_AUTO_EXTENSION_LOADED__) return;
+  window.__ETS_AUTO_EXTENSION_LOADED__ = true;
+
+  const STORAGE_KEY_GARAGES = "ets_auto_garages_v1";
+  const STORAGE_KEY_OPTS = "ets_auto_opts_v1";
+  const DATE_RE = /\b(\d{2}\.\d{2}\.\d{4})\b/;
+
+  let isRunning = false;
+  let stopRequested = false;
+  let dryRunContinueResolver = null;
+  let logLines = [];
+
+  // ---------------------------------------------------------------------------
+  // Утилиты DOM и React
+  // ---------------------------------------------------------------------------
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function setReactInputValue(el, value) {
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (descriptor && descriptor.set) {
+      descriptor.set.call(el, value);
+    } else {
+      el.value = value;
+    }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function triggerMouseClick(el) {
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+  }
+
+  async function waitFor(fn, timeoutMs = 15000, intervalMs = 150) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (stopRequested) throw new Error("Остановлено пользователем");
+      const res = fn();
+      if (res) return res;
+      await sleep(intervalMs);
+    }
+    return null;
+  }
+
+  async function waitUntilNotLoading(timeoutMs = 20000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (stopRequested) throw new Error("Остановлено пользователем");
+      const loader = document.getElementById("loadingOverlay");
+      if (!loader || !isVisible(loader)) return;
+      await sleep(150);
+    }
+  }
+
+  function findButtonByText(root, exactText) {
+    const buttons = Array.from(root.querySelectorAll("button"));
+    return buttons.find((b) => isVisible(b) && b.textContent.trim() === exactText) || null;
+  }
+
+  function findModal() {
+    const real = document.getElementById("modal-waybill");
+    if (real && isVisible(real)) return real;
+    const dialogs = Array.from(document.querySelectorAll("[role='dialog'], .modal, .modal-dialog"));
+    return (
+      dialogs.find(
+        (d) => isVisible(d) && /путевой лист/i.test(d.textContent || "") && d.id !== "ets-auto-panel"
+      ) || null
+    );
+  }
+
+  function findInputByIdOrLabel(root, id, labelText) {
+    if (id) {
+      const byId = root.querySelector(`#${CSS.escape(id)}`);
+      if (byId) return byId;
+    }
+    // 1. По <label for="...">
+    const labels = Array.from(root.querySelectorAll("label, span, div"));
+    for (const el of labels) {
+      if (!isVisible(el)) continue;
+      // Проверяем прямой текст или текст без вложенных инпутов
+      const ownText = el.textContent ? el.textContent.trim() : "";
+      if (ownText !== labelText) continue;
+
+      if (el.tagName === "LABEL" && el.htmlFor) {
+        const target = root.querySelector(`#${CSS.escape(el.htmlFor)}`);
+        if (target) return target;
+      }
+      const parentDiv = el.closest(".form-group, .field-group, .SingleUiElementWrapperStyled-sc-1n9ol0s-0, div");
+      if (parentDiv) {
+        const inp = parentDiv.querySelector("input");
+        if (inp) return inp;
+      }
+    }
+    return null;
+  }
+
+  function findVisibleInputsByLabelPrefix(root, prefix) {
+    const candidates = Array.from(root.querySelectorAll("label, span, div"));
+    const results = [];
+    const seenInputs = new Set();
+
+    for (const el of candidates) {
+      if (!isVisible(el)) continue;
+      // Берём максимально глубокий элемент с нужным текстом (например <span> внутри <label>)
+      const hasChildWithSameText = Array.from(el.children).some(
+        (ch) => (ch.textContent || "").trim().startsWith(prefix)
+      );
+      if (hasChildWithSameText) continue;
+
+      const text = (el.textContent || "").trim();
+      if (!text.startsWith(prefix)) continue;
+
+      let inp = null;
+      const lbl = el.closest("label");
+      if (lbl && lbl.htmlFor) {
+        inp = root.querySelector(`#${CSS.escape(lbl.htmlFor)}`);
+      }
+      if (!inp) {
+        const group =
+          el.closest(".form-group") ||
+          el.closest(".field-group") ||
+          el.closest("[class*='SingleUiElementWrapper']") ||
+          el.parentElement?.parentElement;
+        if (group) {
+          inp = group.querySelector("input");
+        }
+      }
+      if (inp && isVisible(inp) && !seenInputs.has(inp)) {
+        seenInputs.add(inp);
+        results.push({ label: text, input: inp });
+      }
+    }
+    return results;
+  }
+
+  async function fillAntDateInput(inp, value) {
+    inp.scrollIntoView({ block: "center" });
+    inp.focus();
+    triggerMouseClick(inp);
+    await sleep(100);
+
+    setReactInputValue(inp, "");
+    await sleep(50);
+    setReactInputValue(inp, value);
+    await sleep(120);
+
+    // В Ant Design DatePicker Enter подтверждает дату
+    inp.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    inp.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+      })
+    );
+    await sleep(150);
+
+    // Если открылся выпадающий календарь с кнопкой OK — нажимаем её
+    const okButtons = Array.from(
+      document.querySelectorAll(".ant-picker-dropdown:not(.ant-picker-dropdown-hidden) .ant-picker-ok button")
+    );
+    const visibleOk = okButtons.find((b) => isVisible(b) && !b.disabled);
+    if (visibleOk) {
+      visibleOk.click();
+      await sleep(150);
+    }
+
+    inp.dispatchEvent(new Event("blur", { bubbles: true }));
+    await sleep(100);
+  }
+
+  async function fillNumberInput(inp, value) {
+    inp.scrollIntoView({ block: "center" });
+    inp.focus();
+    setReactInputValue(inp, value);
+    await sleep(80);
+    inp.dispatchEvent(new Event("blur", { bubbles: true }));
+    await sleep(60);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Операции в журнале путевых листов ЕТС
+  // ---------------------------------------------------------------------------
+
+  async function ensureFilterPanelOpen() {
+    await waitUntilNotLoading();
+    if (findButtonByText(document, "Применить")) return;
+    const toggleBtn =
+      document.getElementById("toggleFilterBtn") ||
+      Array.from(document.querySelectorAll("button")).find(
+        (b) => isVisible(b) && /фильтр/i.test((b.title || "") + " " + (b.textContent || ""))
+      );
+    if (toggleBtn) {
+      toggleBtn.click();
+      await waitFor(() => findButtonByText(document, "Применить"), 5000);
+    }
+  }
+
+  async function resetFilters() {
+    await waitUntilNotLoading();
+    const resetBtn = findButtonByText(document, "Сброс");
+    if (resetBtn && !resetBtn.disabled) {
+      resetBtn.click();
+      await sleep(300);
+      await waitUntilNotLoading();
+      await sleep(300);
+    }
+  }
+
+  function findFilterContainerByLabel(labelText) {
+    if (labelText === "Гаражный номер") {
+      const realWb = document.getElementById("filter_r:waybills_p:garage_number-container");
+      if (realWb && isVisible(realWb)) return realWb;
+      const mock = document.getElementById("garageSelectBox");
+      if (mock && isVisible(mock)) return mock;
+    }
+
+    const titles = Array.from(document.querySelectorAll("span, label")).filter(
+      (s) => isVisible(s) && !s.closest("#ets-auto-panel") && (s.textContent || "").trim() === labelText
+    );
+
+    for (const lbl of titles) {
+      const wrapper =
+        lbl.closest("label") ||
+        lbl.closest("[class*='EtsFilterContainer']") ||
+        lbl.closest(".field-group") ||
+        lbl.parentElement;
+      if (wrapper) {
+        const rs = wrapper.querySelector(".react-select, .rselect");
+        if (rs && isVisible(rs)) return rs;
+      }
+      if (wrapper && wrapper.parentElement) {
+        const rs = wrapper.parentElement.querySelector(".react-select, .rselect");
+        if (rs && isVisible(rs)) return rs;
+      }
+    }
+    return null;
+  }
+
+  function getGarageFilterContainer() {
+    return findFilterContainerByLabel("Гаражный номер");
+  }
+
+  async function selectOptionInReactSelect(container, value, exactOnly = false) {
+    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exactRe = new RegExp(`^\\s*${escaped}\\s*$`, "i");
+    const wordRe = new RegExp(`\\b${escaped}\\b`, "i");
+
+    // Проверяем, не добавлено ли уже это значение в мультиселект
+    const existingTags = Array.from(
+      container.querySelectorAll(".react-select__multi-value__label")
+    );
+    if (existingTags.some((t) => exactRe.test(t.textContent || ""))) {
+      return "already";
+    }
+
+    const control = container.querySelector(".react-select__control") || container;
+    triggerMouseClick(control);
+    await sleep(120);
+
+    const input = container.querySelector("input");
+    if (!input) {
+      throw new Error("Не найден input внутри выпадающего списка фильтра.");
+    }
+    input.focus();
+    setReactInputValue(input, value);
+
+    const option = await waitFor(() => {
+      const opts = Array.from(
+        document.querySelectorAll(
+          ".react-select__option, [role='option'], .rselect-option, [id*='-option-']"
+        )
+      ).filter((o) => isVisible(o) && !o.closest("#ets-auto-panel"));
+
+      const exact = opts.find((o) => exactRe.test(o.textContent || ""));
+      if (exact) return exact;
+      if (exactOnly) return null;
+      return opts.find((o) => wordRe.test(o.textContent || "")) || null;
+    }, 3500, 120);
+
+    if (!option) {
+      setReactInputValue(input, "");
+      await sleep(80);
+      return "not_found";
+    }
+
+    triggerMouseClick(option);
+    await sleep(180);
+    return "added";
+  }
+
+  async function filterByGarage(garage) {
+    await ensureFilterPanelOpen();
+    await resetFilters();
+
+    const container = getGarageFilterContainer();
+    if (!container) {
+      throw new Error("Не найдено поле фильтра «Гаражный номер». Откройте «Журнал путевых листов».");
+    }
+
+    // Если в фильтре уже остался тег — удаляем
+    const clearBtns = container.querySelectorAll(
+      ".react-select__clear-indicator, .react-select__multi-value__remove, #clearGarageBtn"
+    );
+    clearBtns.forEach((b) => {
+      if (isVisible(b)) triggerMouseClick(b);
+    });
+    await sleep(150);
+
+    const control = container.querySelector(".react-select__control") || container;
+    triggerMouseClick(control);
+    await sleep(150);
+
+    const input = container.querySelector("input");
+    if (!input) {
+      throw new Error("Не найден input внутри фильтра «Гаражный номер».");
+    }
+    input.focus();
+    setReactInputValue(input, garage);
+
+    const exactRe = new RegExp(`^\\s*${garage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+    const wordRe = new RegExp(`\\b${garage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+
+    const option = await waitFor(() => {
+      const opts = Array.from(
+        document.querySelectorAll(
+          ".react-select__option, [role='option'], .rselect-option, [id*='-option-']"
+        )
+      ).filter((o) => isVisible(o) && !o.closest("#ets-auto-panel"));
+
+      const exact = opts.find((o) => exactRe.test(o.textContent || ""));
+      if (exact) return exact;
+      return opts.find((o) => wordRe.test(o.textContent || "")) || null;
+    }, 4500, 150);
+
+    if (!option) {
+      // Закрываем пустой выпадающий список
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return false;
+    }
+
+    triggerMouseClick(option);
+    await sleep(250);
+
+    const applyBtn =
+      document.querySelector("button#submit") || findButtonByText(document, "Применить");
+    if (!applyBtn) {
+      throw new Error("Не найдена кнопка «Применить» в фильтре.");
+    }
+    applyBtn.click();
+
+    await sleep(400);
+    await waitUntilNotLoading();
+    await sleep(500);
+    return true;
+  }
+
+  function findActiveRows() {
+    const rows = Array.from(document.querySelectorAll("tbody tr")).filter(
+      (r) => !r.closest("#ets-auto-panel") && isVisible(r)
+    );
+    return rows.filter((tr) => {
+      const tds = Array.from(tr.querySelectorAll("td"));
+      return tds.some((td) => (td.textContent || "").trim() === "Активен");
+    });
+  }
+
+  function extractWaybillNumber(row) {
+    const byId = row.querySelector("td[id$='.number'], td.col-number");
+    if (byId) return (byId.textContent || "").trim();
+    const tds = Array.from(row.querySelectorAll("td"));
+    for (const td of tds) {
+      const t = (td.textContent || "").trim();
+      if (/^\d{5,10}$/.test(t)) return t;
+    }
+    return "";
+  }
+
+  async function openWaybillFromRow(row) {
+    await waitUntilNotLoading();
+    row.scrollIntoView({ block: "center" });
+    row.dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, cancelable: true, view: window })
+    );
+    await sleep(400);
+    await waitUntilNotLoading();
+
+    let modal = await waitFor(findModal, 6000, 200);
+    if (modal) return modal;
+
+    // Резервный способ: выбрать строку и нажать «Просмотреть»
+    row.click();
+    await sleep(200);
+    const viewBtn =
+      document.getElementById("Waybills_open-update-form") ||
+      findButtonByText(document, "Просмотреть");
+    if (viewBtn && !viewBtn.disabled) {
+      viewBtn.click();
+      await sleep(300);
+      await waitUntilNotLoading();
+      modal = await waitFor(findModal, 12000, 200);
+      if (modal) return modal;
+    }
+    throw new Error("Не удалось открыть окно путевого листа.");
+  }
+
+  function findConfirmCloseYesButton() {
+    // Проверяем, отображается ли на странице окно подтверждения закрытия карточки ПЛ
+    const bodyText = document.body ? document.body.innerText || "" : "";
+    if (!/закрыть карточку пл|не сохраненные/i.test(bodyText)) {
+      return null;
+    }
+
+    // 1. Ищем любую видимую кнопку/ссылку/инпут с текстом «Да» (независимо от вложенности div)
+    const primary = Array.from(
+      document.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']")
+    ).filter((el) => {
+      if (!isVisible(el) || el.disabled || el.closest("#ets-auto-panel")) return false;
+      const label = (el.tagName === "INPUT" ? el.value : el.textContent || "").trim();
+      return label === "Да";
+    });
+
+    // Предпочитаем «Да», рядом с которым есть «Нет»
+    for (const el of primary) {
+      let p = el.parentElement;
+      for (let d = 0; d < 5 && p && p !== document.body; d++) {
+        if (/\bНет\b/.test(p.textContent || "")) return el;
+        p = p.parentElement;
+      }
+    }
+    if (primary.length > 0) return primary[primary.length - 1];
+
+    // 2. Резерв: конечный элемент div/span с текстом «Да» рядом с «Нет»
+    const leaves = Array.from(document.querySelectorAll("div, span")).filter((el) => {
+      if (el.children.length > 0 || !isVisible(el) || el.closest("#ets-auto-panel")) return false;
+      return (el.textContent || "").trim() === "Да";
+    });
+    for (const el of leaves) {
+      let p = el.parentElement;
+      for (let d = 0; d < 5 && p && p !== document.body; d++) {
+        if (/\bНет\b/.test(p.textContent || "")) return el;
+        p = p.parentElement;
+      }
+    }
+    return null;
+  }
+
+  async function confirmCloseDialogIfPresent() {
+    const yesBtn = findConfirmCloseYesButton();
+    if (!yesBtn) return false;
+    await sleep(150);
+    yesBtn.focus();
+    yesBtn.click();
+    await sleep(200);
+    if (findConfirmCloseYesButton()) {
+      triggerMouseClick(yesBtn);
+      await sleep(200);
+    }
+    if (findConfirmCloseYesButton()) {
+      yesBtn.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
+      );
+      await sleep(200);
+    }
+    await waitFor(() => !findConfirmCloseYesButton() && !findModal(), 6000, 150);
+    return true;
+  }
+
+  async function closeModalIfOpen() {
+    // Если уже висит окно подтверждения — сначала закрываем его
+    if (await confirmCloseDialogIfPresent()) {
+      await waitUntilNotLoading();
+      return;
+    }
+
+    const modal = findModal();
+    if (!modal) return;
+    const closeBtn =
+      modal.querySelector("button[class*='ModalHeaderCloseButton']") ||
+      modal.querySelector("button[aria-label='Закрыть'], button.modal-close, button.close");
+    if (closeBtn && isVisible(closeBtn)) {
+      closeBtn.click();
+
+      // Ждём либо появления окна подтверждения с кнопкой «Да», либо полного закрытия ПЛ
+      const result = await waitFor(() => {
+        const yesBtn = findConfirmCloseYesButton();
+        if (yesBtn) return { type: "confirm", yesBtn };
+        if (!findModal()) return { type: "closed" };
+        return null;
+      }, 5000, 120);
+
+      if (result && result.type === "confirm") {
+        await confirmCloseDialogIfPresent();
+      }
+
+      await waitUntilNotLoading();
+    }
+  }
+
+  async function fillActiveWaybill(modal, garage, wbNumber, opts) {
+    await waitUntilNotLoading();
+
+    // Защитная проверка: убеждаемся, что открыт нужный гаражный номер
+    const modalText = modal.innerText || "";
+    const garageRe = new RegExp(`[\\[\\s/]${garage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s/\\]]|\\b${garage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+    if (!garageRe.test(modalText)) {
+      throw new Error(`Защитная проверка: в ПЛ № ${wbNumber} не найден гаражный № ${garage}`);
+    }
+
+    // 1. Дата открытия из «Выезд план.»
+    const planDepInp = findInputByIdOrLabel(modal, "plan-departure-date", "Выезд план.");
+    if (!planDepInp) throw new Error("Не найдено поле «Выезд план.»");
+    const planVal = (planDepInp.value || "").trim();
+    const m = planVal.match(DATE_RE);
+    if (!m) throw new Error(`Не удалось извлечь дату из «Выезд план.»: "${planVal}"`);
+
+    const openingDate = m[1];
+    const factDeparture = `${openingDate} ${opts.departureTime}`;
+    const factReturn = `${openingDate} ${opts.returnTime}`;
+
+    // 2. «Выезд факт.» и «Возвращение факт.»
+    const factDepInp = findInputByIdOrLabel(modal, "fact-departure-date", "Выезд факт.");
+    const factRetInp = findInputByIdOrLabel(modal, "fact-arrival-date", "Возвращение факт.");
+    if (!factDepInp || !factRetInp) {
+      throw new Error("Не найдены поля «Выезд факт.» или «Возвращение факт.»");
+    }
+    await fillAntDateInput(factDepInp, factDeparture);
+    await fillAntDateInput(factRetInp, factReturn);
+
+    // 3. Все видимые счётчики (Одометр, Счетчик моточасов, Спецоборудование)
+    const startCounters = findVisibleInputsByLabelPrefix(modal, "Выезд из гаража");
+    const endCounters = findVisibleInputsByLabelPrefix(modal, "Возвращение в гараж");
+    if (startCounters.length === 0) {
+      throw new Error("Не найдены поля счётчиков («Выезд из гаража...»)");
+    }
+    if (startCounters.length !== endCounters.length) {
+      throw new Error(
+        `Несовпадение числа счётчиков: выезд=${startCounters.length}, возвращение=${endCounters.length}`
+      );
+    }
+
+    const filledCounters = [];
+    for (let i = 0; i < startCounters.length; i++) {
+      const val = (startCounters[i].input.value || "").trim();
+      if (!val) throw new Error(`Пустое значение в поле «${startCounters[i].label}»`);
+      await fillNumberInput(endCounters[i].input, val);
+      filledCounters.push(`${startCounters[i].label}: ${val}`);
+    }
+
+    // 4. Топливо: копируем «Выезд, л» в «Возврат фактический, л»
+    const fuelStartInp =
+      findInputByIdOrLabel(modal, "fuel_start-value", "Выезд, л") ||
+      findInputByIdOrLabel(modal, null, "Возврат по таксировке, л");
+    const fuelEndInp = findInputByIdOrLabel(
+      modal,
+      "waybill-fact-fuel-end-value",
+      "Возврат фактический, л"
+    );
+    if (!fuelStartInp || !fuelEndInp) {
+      throw new Error("Не найдены поля топлива («Выезд, л» / «Возврат фактический, л»)");
+    }
+    const fuelVal = (fuelStartInp.value || "").trim();
+    if (!fuelVal) throw new Error("Пустое значение топлива («Выезд, л»)");
+    await fillNumberInput(fuelEndInp, fuelVal);
+
+    // 5. Галочка «Заправок не было»
+    const noRefuelCb = findInputByIdOrLabel(modal, "is-no_fuel_refill-label", "Заправок не было");
+    if (!noRefuelCb) throw new Error("Не найден чекбокс «Заправок не было»");
+    noRefuelCb.scrollIntoView({ block: "center" });
+    if (!noRefuelCb.checked) {
+      noRefuelCb.click();
+      await sleep(120);
+      if (!noRefuelCb.checked) {
+        const wrap = noRefuelCb.closest("label.ant-checkbox-wrapper") || noRefuelCb.parentElement;
+        if (wrap) wrap.click();
+        await sleep(120);
+      }
+    }
+
+    // Простои на линии, Расчет топлива по норме и Задание НЕ трогаем.
+
+    // 6. Режим DRY-RUN (пауза для визуальной проверки) или нажатие ТОЛЬКО «Сохранить»
+    if (opts.dryRun) {
+      await waitForDryRunContinue(garage, wbNumber);
+      await closeModalIfOpen();
+    } else {
+      const submitBtns = Array.from(modal.querySelectorAll("button#waybill-submit")).filter(isVisible);
+      const saveBtn = submitBtns[0] || findButtonByText(modal, "Сохранить");
+      if (!saveBtn) throw new Error("Не найдена кнопка «Сохранить»");
+      // Двойная защита: никогда не нажимаем «Закрыть ПЛ»
+      if (saveBtn.id === "close-waybill" || /закрыть/i.test(saveBtn.textContent || "")) {
+        throw new Error("Защита: обнаружена попытка нажать «Закрыть ПЛ», отменено!");
+      }
+      saveBtn.scrollIntoView({ block: "center" });
+      saveBtn.click();
+      // Даём ЕТС время начать и завершить сохранение на сервере до закрытия карточки
+      await sleep(800);
+      await waitUntilNotLoading();
+      await sleep(500);
+      await closeModalIfOpen();
+    }
+
+    return {
+      factDeparture,
+      factReturn,
+      countersText: filledCounters.join(", "),
+      fuelVal,
+      noRefuel: noRefuelCb.checked,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI Панель расширения
+  // ---------------------------------------------------------------------------
+
+  function createPanelUI() {
+    if (document.getElementById("ets-auto-panel")) return;
+
+    const fab = document.createElement("button");
+    fab.id = "ets-auto-fab";
+    fab.type = "button";
+    fab.textContent = "Авто ПЛ";
+    fab.title = "Открыть панель автозаполнения дежурных путевых листов";
+    document.body.appendChild(fab);
+
+    const panel = document.createElement("div");
+    panel.id = "ets-auto-panel";
+    panel.innerHTML = `
+      <div class="ets-p-header" id="ets-drag-handle">
+        <div class="ets-p-title">
+          <span class="ets-p-badge">ЕТС</span>
+          <span>Дежурные ПЛ и Задания v0.2.0</span>
+        </div>
+        <button class="ets-p-close" id="ets-close-btn" type="button" title="Свернуть">×</button>
+      </div>
+      <div class="ets-p-body">
+        <div class="ets-p-row" style="justify-content: space-between;">
+          <span class="ets-p-label">Гаражные номера (по одному в строке):</span>
+          <label class="ets-p-btn ets-p-btn-gray" style="padding:4px 8px; font-size:11.5px;">
+            Загрузить .txt
+            <input type="file" id="ets-file-input" accept=".txt,text/plain" style="display:none;" />
+          </label>
+        </div>
+        <textarea class="ets-p-textarea" id="ets-garages" placeholder="6244&#10;6245&#10;12284&#10;13447"></textarea>
+
+        <div class="ets-p-row">
+          <div class="ets-p-field">
+            <label class="ets-p-label" for="ets-dep-time">Выезд факт.</label>
+            <input class="ets-p-input" id="ets-dep-time" value="08:00" />
+          </div>
+          <div class="ets-p-field">
+            <label class="ets-p-label" for="ets-ret-time">Возврат факт.</label>
+            <input class="ets-p-input" id="ets-ret-time" value="21:00" />
+          </div>
+          <div class="ets-p-field">
+            <label class="ets-p-label" for="ets-delay">Пауза (сек)</label>
+            <input class="ets-p-input" id="ets-delay" type="number" step="0.5" min="0" value="1.5" />
+          </div>
+        </div>
+
+        <div class="ets-p-row">
+          <button class="ets-p-btn ets-p-btn-blue" id="ets-btn-dry" type="button" style="flex:1;">
+            Тест ПЛ (без сохр.)
+          </button>
+          <button class="ets-p-btn ets-p-btn-green" id="ets-btn-run" type="button" style="flex:1;">
+            Заполнить ПЛ
+          </button>
+        </div>
+
+        <div class="ets-p-row">
+          <button class="ets-p-btn ets-p-btn-purple" id="ets-btn-tasks" type="button" style="flex:1;">
+            Задания (фильтр: Просрочено)
+          </button>
+        </div>
+
+        <div class="ets-p-row">
+          <button class="ets-p-btn ets-p-btn-red" id="ets-btn-stop" type="button" disabled style="flex:1;">
+            Стоп
+          </button>
+          <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-download" type="button" style="flex:1;">
+            Скачать лог .txt
+          </button>
+        </div>
+
+        <div class="ets-p-drybar" id="ets-drybar">
+          <div id="ets-drybar-text" style="font-size:12px; font-weight:600; color:#bf360c;"></div>
+          <button class="ets-p-btn ets-p-btn-amber" id="ets-btn-continue" type="button">
+            Продолжить (закрыть окно без сохранения)
+          </button>
+        </div>
+
+        <div class="ets-p-status" id="ets-status">Готов к работе. Откройте «Журнал путевых листов» или «Журнал заданий».</div>
+        <div class="ets-p-log" id="ets-log"></div>
+        <div class="ets-p-note">
+          В ПЛ нажимает только <b>«Сохранить»</b> (без закрытия). В «Заданиях» только вбивает
+          гаражные номера + статус <b>«Просрочено»</b> и жмёт «Применить».
+        </div>
+      </div>
+    `;
+    document.body.appendChild(panel);
+
+    // Восстановление сохранённых данных
+    const garagesEl = document.getElementById("ets-garages");
+    const depEl = document.getElementById("ets-dep-time");
+    const retEl = document.getElementById("ets-ret-time");
+    const delayEl = document.getElementById("ets-delay");
+
+    try {
+      const savedGarages = localStorage.getItem(STORAGE_KEY_GARAGES);
+      if (savedGarages) garagesEl.value = savedGarages;
+      const savedOpts = JSON.parse(localStorage.getItem(STORAGE_KEY_OPTS) || "{}");
+      if (savedOpts.departureTime) depEl.value = savedOpts.departureTime;
+      if (savedOpts.returnTime) retEl.value = savedOpts.returnTime;
+      if (savedOpts.delaySec !== undefined) delayEl.value = String(savedOpts.delaySec);
+    } catch (_) {}
+
+    const saveInputs = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY_GARAGES, garagesEl.value);
+        localStorage.setItem(
+          STORAGE_KEY_OPTS,
+          JSON.stringify({
+            departureTime: depEl.value.trim() || "08:00",
+            returnTime: retEl.value.trim() || "21:00",
+            delaySec: parseFloat(delayEl.value) || 0,
+          })
+        );
+      } catch (_) {}
+    };
+    garagesEl.addEventListener("input", saveInputs);
+    depEl.addEventListener("input", saveInputs);
+    retEl.addEventListener("input", saveInputs);
+    delayEl.addEventListener("input", saveInputs);
+
+    // Загрузка .txt (поддержка UTF-8 и Windows-1251)
+    document.getElementById("ets-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const buf = await file.arrayBuffer();
+      let text = "";
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+      } catch (_) {
+        text = new TextDecoder("windows-1251").decode(buf);
+      }
+      garagesEl.value = text.replace(/^\uFEFF/, "").trim();
+      saveInputs();
+      appendLog(`Загружен файл ${file.name}`, "info");
+      e.target.value = "";
+    });
+
+    // Открытие/закрытие панели
+    const toggle = () => panel.classList.toggle("open");
+    fab.addEventListener("click", toggle);
+    document.getElementById("ets-close-btn").addEventListener("click", () => {
+      panel.classList.remove("open");
+    });
+
+    // Перетаскивание панели за шапку
+    const handle = document.getElementById("ets-drag-handle");
+    let dragging = false;
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+    handle.addEventListener("mousedown", (e) => {
+      if (e.target.id === "ets-close-btn") return;
+      dragging = true;
+      const rect = panel.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      panel.style.right = "auto";
+      panel.style.left = `${origLeft}px`;
+      panel.style.top = `${origTop}px`;
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      panel.style.left = `${Math.max(0, origLeft + (e.clientX - startX))}px`;
+      panel.style.top = `${Math.max(0, origTop + (e.clientY - startY))}px`;
+    });
+    window.addEventListener("mouseup", () => {
+      dragging = false;
+    });
+
+    // Кнопки управления
+    document.getElementById("ets-btn-dry").addEventListener("click", () => runBatch(true));
+    document.getElementById("ets-btn-run").addEventListener("click", () => runBatch(false));
+    document.getElementById("ets-btn-tasks").addEventListener("click", () => runTasksFilter());
+    document.getElementById("ets-btn-stop").addEventListener("click", () => {
+      stopRequested = true;
+      setStatus("Остановка...");
+      if (dryRunContinueResolver) {
+        dryRunContinueResolver();
+        dryRunContinueResolver = null;
+      }
+    });
+    document.getElementById("ets-btn-continue").addEventListener("click", () => {
+      if (dryRunContinueResolver) {
+        dryRunContinueResolver();
+        dryRunContinueResolver = null;
+      }
+    });
+    document.getElementById("ets-btn-download").addEventListener("click", downloadLog);
+  }
+
+  function setStatus(text) {
+    const el = document.getElementById("ets-status");
+    if (el) el.textContent = text;
+  }
+
+  function appendLog(msg, level = "info") {
+    const now = new Date().toTimeString().slice(0, 8);
+    const line = `${now} | ${msg}`;
+    logLines.push(line);
+
+    const logEl = document.getElementById("ets-log");
+    if (!logEl) return;
+    const span = document.createElement("div");
+    span.className = `ets-log-${level}`;
+    span.textContent = line;
+    logEl.appendChild(span);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function clearLog() {
+    logLines = [];
+    const logEl = document.getElementById("ets-log");
+    if (logEl) logEl.innerHTML = "";
+  }
+
+  function downloadLog() {
+    if (!logLines.length) {
+      setStatus("Лог пока пуст.");
+      return;
+    }
+    const blob = new Blob([logLines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const ts = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+    a.href = url;
+    a.download = `ets_waybills_log_${ts}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function waitForDryRunContinue(garage, wbNumber) {
+    const bar = document.getElementById("ets-drybar");
+    const txt = document.getElementById("ets-drybar-text");
+    txt.textContent = `ТЕСТ: Гаражный № ${garage} (ПЛ № ${wbNumber}) заполнен. Проверьте поля на экране!`;
+    bar.classList.add("visible");
+    setStatus(`Пауза проверки: ПЛ № ${wbNumber}`);
+    await new Promise((resolve) => {
+      dryRunContinueResolver = resolve;
+    });
+    bar.classList.remove("visible");
+  }
+
+  function setControlsRunning(running) {
+    document.getElementById("ets-btn-dry").disabled = running;
+    document.getElementById("ets-btn-run").disabled = running;
+    document.getElementById("ets-btn-tasks").disabled = running;
+    document.getElementById("ets-btn-stop").disabled = !running;
+  }
+
+  function parseGarages(raw) {
+    const seen = new Set();
+    const list = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s || s.startsWith("#")) continue;
+      if (!seen.has(s)) {
+        seen.add(s);
+        list.push(s);
+      }
+    }
+    return list;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Основной цикл обработки списка
+  // ---------------------------------------------------------------------------
+
+  async function runBatch(dryRun) {
+    if (isRunning) return;
+
+    const garages = parseGarages(document.getElementById("ets-garages").value);
+    if (!garages.length) {
+      setStatus("Введите хотя бы один гаражный номер или загрузите .txt файл.");
+      return;
+    }
+
+    const opts = {
+      departureTime: document.getElementById("ets-dep-time").value.trim() || "08:00",
+      returnTime: document.getElementById("ets-ret-time").value.trim() || "21:00",
+      delayMs: Math.max(0, (parseFloat(document.getElementById("ets-delay").value) || 0) * 1000),
+      dryRun,
+    };
+
+    isRunning = true;
+    stopRequested = false;
+    setControlsRunning(true);
+    clearLog();
+
+    const modeLabel = dryRun ? "ТЕСТ (без сохранения)" : "СОХРАНЕНИЕ (без закрытия ПЛ)";
+    appendLog(`Старт: ${garages.length} шт. | ${opts.departureTime}–${opts.returnTime} | ${modeLabel}`, "info");
+
+    const okList = [];
+    const skippedList = [];
+    const errorList = [];
+
+    for (let i = 0; i < garages.length; i++) {
+      if (stopRequested) {
+        appendLog("Остановлено пользователем.", "warn");
+        break;
+      }
+
+      const garage = garages[i];
+      setStatus(`[${i + 1}/${garages.length}] Обработка гаражного № ${garage}...`);
+      appendLog(`[${i + 1}/${garages.length}] Гаражный № ${garage} — поиск активного ПЛ...`, "info");
+
+      try {
+        const foundInFilter = await filterByGarage(garage);
+        if (!foundInFilter) {
+          const msg = `Гаражный № ${garage} — не найден в фильтре (нет активного ПЛ)`;
+          appendLog(`[ПРОПУСК] ${msg}`, "warn");
+          skippedList.push(msg);
+          continue;
+        }
+
+        const activeRows = findActiveRows();
+        if (activeRows.length === 0) {
+          const msg = `Гаражный № ${garage} — нет активного ПЛ`;
+          appendLog(`[ПРОПУСК] ${msg}`, "warn");
+          skippedList.push(msg);
+          continue;
+        }
+        if (activeRows.length > 1) {
+          const msg = `Гаражный № ${garage} — найдено ${activeRows.length} активных ПЛ, пропущен для безопасности`;
+          appendLog(`[ВНИМАНИЕ] ${msg}`, "warn");
+          skippedList.push(msg);
+          continue;
+        }
+
+        const row = activeRows[0];
+        const wbNumber = extractWaybillNumber(row);
+        const modal = await openWaybillFromRow(row);
+        const res = await fillActiveWaybill(modal, garage, wbNumber, opts);
+
+        const tag = dryRun ? "[ТЕСТ]" : "[OK]";
+        appendLog(
+          `${tag} № ${garage} | ПЛ ${wbNumber} | ${res.factDeparture}–${res.factReturn} | ${res.countersText} | Топливо: ${res.fuelVal} | Заправок не было: ${res.noRefuel ? "да" : "нет"}`,
+          "ok"
+        );
+        okList.push(`${garage} (ПЛ ${wbNumber})`);
+      } catch (err) {
+        const errMsg = `Гаражный № ${garage} — ${err.message || err}`;
+        appendLog(`[ОШИБКА] ${errMsg}`, "err");
+        errorList.push(errMsg);
+        try {
+          await closeModalIfOpen();
+        } catch (_) {}
+      }
+
+      if (i < garages.length - 1 && !stopRequested && opts.delayMs > 0) {
+        await sleep(opts.delayMs);
+      }
+    }
+
+    appendLog("----------------------------------------", "info");
+    appendLog(
+      `ИТОГИ: Успешно: ${okList.length} | Нет активного ПЛ: ${skippedList.length} | Ошибки: ${errorList.length}`,
+      errorList.length ? "warn" : "ok"
+    );
+    if (skippedList.length) {
+      appendLog("Пропущены:", "warn");
+      skippedList.forEach((s) => appendLog(`  - ${s}`, "warn"));
+    }
+
+    setStatus(`Готово! Успешно: ${okList.length}, пропущено: ${skippedList.length}, ошибок: ${errorList.length}`);
+    isRunning = false;
+    setControlsRunning(false);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фильтрация просроченных заданий на вкладке «Задания → Журнал заданий»
+  // ---------------------------------------------------------------------------
+
+  async function runTasksFilter() {
+    if (isRunning) return;
+
+    const garages = parseGarages(document.getElementById("ets-garages").value);
+    if (!garages.length) {
+      setStatus("Введите хотя бы один гаражный номер или загрузите .txt файл.");
+      return;
+    }
+
+    isRunning = true;
+    stopRequested = false;
+    setControlsRunning(true);
+    clearLog();
+
+    appendLog(`Задания: применяем фильтр «Просрочено» + ${garages.length} гар. номеров...`, "info");
+
+    try {
+      await ensureFilterPanelOpen();
+
+      const statusContainer = findFilterContainerByLabel("Статус");
+      const garageContainer = findFilterContainerByLabel("Гаражный номер");
+
+      if (!statusContainer || !garageContainer) {
+        throw new Error(
+          "Не найдены фильтры «Статус» и «Гаражный номер». Перейдите в «Задания → Журнал заданий» и откройте панель фильтров."
+        );
+      }
+
+      setStatus("Сброс текущих фильтров...");
+      await resetFilters();
+
+      // 1. Выставляем статус «Просрочено»
+      setStatus("Выбор статуса «Просрочено»...");
+      const statusRes = await selectOptionInReactSelect(statusContainer, "Просрочено", true);
+      if (statusRes === "not_found") {
+        throw new Error("Не найден пункт «Просрочено» в фильтре «Статус».");
+      }
+      const statusInput = statusContainer.querySelector("input");
+      if (statusInput) {
+        statusInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+      appendLog("[OK] Статус: Просрочено", "ok");
+
+      // 2. Добавляем все гаражные номера из списка в мультиселект «Гаражный номер»
+      const added = [];
+      const notFound = [];
+
+      for (let i = 0; i < garages.length; i++) {
+        if (stopRequested) {
+          appendLog("Остановлено пользователем.", "warn");
+          break;
+        }
+        const garage = garages[i];
+        setStatus(`[${i + 1}/${garages.length}] Добавление гар. № ${garage} в фильтр...`);
+
+        const res = await selectOptionInReactSelect(garageContainer, garage, false);
+        if (res === "added" || res === "already") {
+          added.push(garage);
+          appendLog(`[OK] Добавлен гаражный № ${garage}`, "ok");
+        } else {
+          notFound.push(garage);
+          appendLog(`[ПРОПУСК] Гаражный № ${garage} — не найден в фильтре «Задания»`, "warn");
+        }
+      }
+
+      // Закрываем выпадающий список «Гаражный номер» перед нажатием «Применить»
+      const garageInput = garageContainer.querySelector("input");
+      if (garageInput) {
+        garageInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        garageInput.blur();
+      }
+      await sleep(200);
+
+      if (!stopRequested) {
+        if (added.length === 0) {
+          appendLog("Ни один гаражный номер не найден — кнопку «Применить» не нажимаем.", "warn");
+          setStatus("Готово: ни один гаражный номер не найден в фильтре.");
+        } else {
+          setStatus("Применение фильтра...");
+          const applyBtn =
+            document.querySelector("button#submit") || findButtonByText(document, "Применить");
+          if (!applyBtn) {
+            throw new Error("Не найдена кнопка «Применить».");
+          }
+          applyBtn.click();
+          await sleep(400);
+          await waitUntilNotLoading();
+          await sleep(400);
+
+          const rowsCount = Array.from(document.querySelectorAll("tbody tr")).filter(
+            (r) => !r.closest("#ets-auto-panel") && isVisible(r)
+          ).length;
+
+          appendLog("----------------------------------------", "info");
+          appendLog(
+            `ИТОГИ (Задания): добавлено авто: ${added.length} из ${garages.length} | не найдено: ${notFound.length} | строк в таблице: ${rowsCount}`,
+            notFound.length ? "warn" : "ok"
+          );
+          if (notFound.length) {
+            appendLog(`Не найдены в фильтре: ${notFound.join(", ")}`, "warn");
+          }
+          setStatus(
+            `Фильтр применён! Авто: ${added.length}/${garages.length}, строк: ${rowsCount}. Отметьте задания вручную.`
+          );
+        }
+      }
+    } catch (err) {
+      appendLog(`[ОШИБКА] ${err.message || err}`, "err");
+      setStatus(`Ошибка: ${err.message || err}`);
+    } finally {
+      isRunning = false;
+      setControlsRunning(false);
+    }
+  }
+
+  // Слушаем клик по иконке расширения в панели браузера
+  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === "ETS_TOGGLE_PANEL") {
+        createPanelUI();
+        const panel = document.getElementById("ets-auto-panel");
+        if (panel) panel.classList.toggle("open");
+      }
+    });
+  }
+
+  createPanelUI();
+})();
