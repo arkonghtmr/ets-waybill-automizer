@@ -5,13 +5,14 @@
   const STORAGE_KEY_GARAGES = "ets_auto_garages_v1";
   const STORAGE_KEY_OPTS = "ets_auto_opts_v1";
   const STORAGE_KEY_GH = "ets_auto_gh_v1";
+  const STORAGE_KEY_THEME = "ets_auto_theme_v1";
   const DATE_RE = /\b(\d{2}\.\d{2}\.\d{4})\b/;
   const MAX_VEHICLES = 100;
   const DEFAULT_DELAY_MS = 1500;
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.2.0";
+      : "1.3.0";
 
   let isRunning = false;
   let stopRequested = false;
@@ -786,9 +787,330 @@
   // UI Боковая панель расширения (Сайдбар ЕТС + круглая кнопка над чатом)
   // ---------------------------------------------------------------------------
 
+  const ICON_MOON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
+  const ICON_SUN_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`;
+
+  function getSavedTheme() {
+    try {
+      return localStorage.getItem(STORAGE_KEY_THEME) === "dark" ? "dark" : "light";
+    } catch (_) {
+      return "light";
+    }
+  }
+
+  let darkObserver = null;
+  let darkPolishTimer = null;
+
+  function parseRgb(bgStr) {
+    const m = String(bgStr || "").match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/);
+    if (!m) return null;
+    const a = m[4] === undefined ? 1 : parseFloat(m[4]);
+    if (a < 0.15) return null;
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+  }
+
+  const DARK_MARKER_ATTRS = [
+    "data-ets-logo",
+    "data-ets-dark-navbar",
+    "data-ets-dark-nav-active",
+    "data-ets-nav-subbox",
+    "data-ets-dark-footer",
+    "data-ets-row-tint",
+    "data-ets-btn-dark",
+    "data-ets-btn-ghost",
+    "data-ets-btn-green",
+    "data-ets-btn-red",
+    "data-ets-dark-icon",
+    "data-ets-dark-svg-fill",
+    "data-ets-dark-svg-stroke",
+    "data-ets-dark-bg",
+    "data-ets-dark-surface",
+    "data-ets-dark-text",
+  ];
+
+  function clearDarkThemeMarkers() {
+    const sel = DARK_MARKER_ATTRS.map((a) => `[${a}]`).join(", ");
+    document.querySelectorAll(sel).forEach((el) => {
+      DARK_MARKER_ATTRS.forEach((a) => el.removeAttribute(a));
+    });
+  }
+
+  function polishDarkThemeDOM() {
+    if (!document.documentElement.classList.contains("ets-dark-theme")) return;
+
+    // 1. Шапка навигации и активная светлая вкладка в ней («Рабочий стол», «Путевые листы», «НСИ»...)
+    const etsLogo = Array.from(document.querySelectorAll("a, div, span")).find((el) => {
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.top <= 4 && r.left <= 20 && r.height >= 38 && r.height <= 80 && (el.textContent || "").trim() === "ЕТС";
+    });
+    if (etsLogo) {
+      etsLogo.setAttribute("data-ets-logo", "1");
+      etsLogo.querySelectorAll("*").forEach((ch) => ch.setAttribute("data-ets-logo", "1"));
+      let cur = etsLogo;
+      let navBar = null;
+      for (let d = 0; d < 6 && cur && cur !== document.body; d++) {
+        const r = cur.getBoundingClientRect();
+        if (r.top <= 4 && r.height >= 38 && r.height <= 85 && r.width >= window.innerWidth * 0.5) {
+          navBar = cur;
+        }
+        cur = cur.parentElement;
+      }
+      if (navBar) {
+        navBar.setAttribute("data-ets-dark-navbar", "1");
+        // Сбрасываем старый маркер активной вкладки, чтобы при переходах подсвечивалась только текущая
+        navBar.querySelectorAll("[data-ets-dark-nav-active]").forEach((el) => {
+          el.removeAttribute("data-ets-dark-nav-active");
+        });
+        const navChildren = navBar.querySelectorAll("a, li, div, span, button");
+        for (const ch of navChildren) {
+          if (ch === etsLogo || ch.contains(etsLogo) || etsLogo.contains(ch)) continue;
+          const rgb = parseRgb(window.getComputedStyle(ch).backgroundColor);
+          if (!rgb) continue;
+          if (rgb.r > 180 && rgb.g > 180 && rgb.b > 180) {
+            ch.setAttribute("data-ets-dark-nav-active", "1");
+          } else if (rgb.r >= 32 && rgb.r <= 95 && Math.abs(rgb.r - rgb.g) <= 10 && Math.abs(rgb.g - rgb.b) <= 10) {
+            // Кнопка «Выйти» и тёмно-серые блоки в шапке — в тон новой палитры #1c2026
+            ch.setAttribute("data-ets-nav-subbox", "1");
+          }
+        }
+      }
+    }
+
+    // 2. Нижний футер ЕТС
+    const footerEl = Array.from(document.querySelectorAll("footer, div")).find((el) => {
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return (
+        r.height >= 20 &&
+        r.height <= 56 &&
+        Math.abs(r.bottom - window.innerHeight) <= 4 &&
+        r.width >= window.innerWidth * 0.5 &&
+        /версия|техническая поддержка/i.test(el.textContent || "")
+      );
+    });
+    if (footerEl) {
+      footerEl.setAttribute("data-ets-dark-footer", "1");
+    }
+
+    // 3. Строки таблиц (распознаём оригинальный оттенок: голубые активные ПЛ, коралловые в Реестре ТС, зелёные, обычные)
+    const rows = document.querySelectorAll("tbody tr");
+    for (const tr of rows) {
+      if (tr.closest("#ets-auto-panel") || tr.hasAttribute("data-ets-row-tint")) continue;
+      let rgb = parseRgb(window.getComputedStyle(tr).backgroundColor);
+      if (!rgb) {
+        const firstTd = tr.querySelector("td");
+        if (firstTd) rgb = parseRgb(window.getComputedStyle(firstTd).backgroundColor);
+      }
+      if (rgb) {
+        if (rgb.b > rgb.r + 18 && rgb.b > 150) {
+          tr.setAttribute("data-ets-row-tint", "blue");
+        } else if (rgb.r > 200 && rgb.g > 190 && rgb.b < 185 && rgb.r - rgb.b > 35) {
+          tr.setAttribute("data-ets-row-tint", "yellow");
+        } else if (rgb.r > rgb.b + 18 && rgb.r > 160) {
+          tr.setAttribute("data-ets-row-tint", "red");
+        } else if (rgb.g > rgb.r + 12 && rgb.g > rgb.b + 12 && rgb.g > 150) {
+          tr.setAttribute("data-ets-row-tint", "green");
+        } else {
+          tr.setAttribute("data-ets-row-tint", "default");
+        }
+      } else {
+        tr.setAttribute("data-ets-row-tint", "default");
+      }
+    }
+
+    // 4. Кнопки ЕТС: сохраняем зелёные/красные, прозрачные иконки оставляем прозрачными, остальные — в цвет сайдбара
+    const buttons = document.querySelectorAll("button");
+    for (const btn of buttons) {
+      if (
+        btn.closest("#ets-auto-panel") ||
+        btn.closest("#ets-auto-fab-wrap") ||
+        btn.closest("#chat21-container") ||
+        btn.closest("[data-ets-dark-navbar]")
+      ) {
+        continue;
+      }
+      if (
+        !btn.hasAttribute("data-ets-btn-dark") &&
+        !btn.hasAttribute("data-ets-btn-ghost") &&
+        !btn.hasAttribute("data-ets-btn-green") &&
+        !btn.hasAttribute("data-ets-btn-red")
+      ) {
+        const rgb = parseRgb(window.getComputedStyle(btn).backgroundColor);
+        if (!rgb) {
+          btn.setAttribute("data-ets-btn-ghost", "1");
+        } else if (rgb.g > rgb.r + 18 && rgb.g > rgb.b + 18) {
+          btn.setAttribute("data-ets-btn-green", "1");
+        } else if (rgb.r > rgb.g + 35 && rgb.r > rgb.b + 35) {
+          btn.setAttribute("data-ets-btn-red", "1");
+        } else {
+          btn.setAttribute("data-ets-btn-dark", "1");
+        }
+      }
+      // Осветляем чёрные SVG-иконки (например, «Данные по ДУТ») внутри тёмных кнопок
+      if (btn.hasAttribute("data-ets-btn-dark") || btn.hasAttribute("data-ets-btn-ghost")) {
+        const svgs = btn.querySelectorAll("svg");
+        for (const svg of svgs) {
+          if (svg.hasAttribute("data-ets-dark-svg-fill") || svg.hasAttribute("data-ets-dark-svg-stroke")) continue;
+          const shape = svg.querySelector("path, rect, circle, polygon, line, polyline") || svg;
+          const st = window.getComputedStyle(shape);
+          const fillRgb = parseRgb(st.fill);
+          const strokeRgb = parseRgb(st.stroke);
+          if (fillRgb && fillRgb.r < 90 && fillRgb.g < 90 && fillRgb.b < 90) {
+            svg.setAttribute("data-ets-dark-svg-fill", "1");
+          }
+          if (strokeRgb && strokeRgb.r < 90 && strokeRgb.g < 90 && strokeRgb.b < 90) {
+            svg.setAttribute("data-ets-dark-svg-stroke", "1");
+          }
+        }
+      }
+    }
+
+    // 5. Светлые фоны страниц, карточки, модалки и всплывающие подменю (НЕ трогаем прозрачные оверлеи .modal!)
+    const containers = document.querySelectorAll("div, section, article, form, fieldset, main, aside, ul, nav, header, footer");
+    for (const el of containers) {
+      if (
+        el.closest("#ets-auto-panel") ||
+        el.closest("#ets-auto-fab-wrap") ||
+        el.closest("#chat21-container") ||
+        el.hasAttribute("data-ets-logo") ||
+        el.hasAttribute("data-ets-dark-navbar") ||
+        el.hasAttribute("data-ets-dark-nav-active") ||
+        el.hasAttribute("data-ets-dark-footer") ||
+        el.hasAttribute("data-ets-dark-bg") ||
+        el.hasAttribute("data-ets-dark-surface") ||
+        el.classList.contains("modal") ||
+        el.classList.contains("modal-backdrop") ||
+        el.classList.contains("modal-dialog") ||
+        el.getAttribute("role") === "dialog" ||
+        el.id === "modal-waybill" ||
+        el.id === "modal_container"
+      ) {
+        continue;
+      }
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w < 16 || h < 16) continue;
+      const st = window.getComputedStyle(el);
+      const rgb = parseRgb(st.backgroundColor);
+      if (!rgb || rgb.a < 0.85) continue;
+      // Только светлые нейтральные поверхности (не трогаем цветные бейджи/графики/зелёный логотип)
+      const spread = Math.max(rgb.r, rgb.g, rgb.b) - Math.min(rgb.r, rgb.g, rgb.b);
+      if (rgb.r > 185 && rgb.g > 185 && rgb.b > 185 && spread <= 28) {
+        const isFloating = st.position === "absolute" || st.position === "fixed" || el.tagName === "UL";
+        if (!isFloating && w >= window.innerWidth * 0.52) {
+          el.setAttribute("data-ets-dark-bg", "1");
+        } else {
+          el.setAttribute("data-ets-dark-surface", "1");
+        }
+      }
+    }
+
+    // 6. Остаточный тёмный текст по всей странице (включая порталы «Справка», заголовки виджетов на Рабочем столе, <b> и <a>)
+    const textEls = document.querySelectorAll(
+      "h1, h2, h3, h4, h5, h6, header, span, div, b, strong, li, p, a, label, dt, dd, small"
+    );
+    for (const el of textEls) {
+      if (
+        el.closest("#ets-auto-panel") ||
+        el.closest("#ets-auto-fab-wrap") ||
+        el.closest("#chat21-container") ||
+        el.closest("table") ||
+        el.hasAttribute("data-ets-dark-text") ||
+        el.hasAttribute("data-ets-logo")
+      ) {
+        continue;
+      }
+      let hasDirectText = false;
+      for (const n of el.childNodes) {
+        if (n.nodeType === 3 && n.nodeValue && n.nodeValue.trim()) {
+          hasDirectText = true;
+          break;
+        }
+      }
+      if (!hasDirectText) continue;
+      const rgb = parseRgb(window.getComputedStyle(el).color);
+      if (rgb && rgb.r < 115 && rgb.g < 115 && rgb.b < 115) {
+        el.setAttribute("data-ets-dark-text", "1");
+      }
+    }
+  }
+
+  function scheduleDarkPolish() {
+    if (!document.documentElement.classList.contains("ets-dark-theme")) return;
+    if (darkPolishTimer) clearTimeout(darkPolishTimer);
+    darkPolishTimer = setTimeout(polishDarkThemeDOM, 80);
+  }
+
+  function handleDarkInteraction() {
+    if (!document.documentElement.classList.contains("ets-dark-theme")) return;
+    scheduleDarkPolish();
+  }
+
+  function startDarkObserver() {
+    if (darkObserver) return;
+    darkObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        const t = m.target;
+        if (t && t.closest && (t.closest("#ets-auto-panel") || t.closest("#ets-auto-fab-wrap"))) continue;
+        scheduleDarkPolish();
+        return;
+      }
+    });
+    darkObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+    document.addEventListener("click", handleDarkInteraction, true);
+  }
+
+  function stopDarkObserver() {
+    if (darkObserver) {
+      darkObserver.disconnect();
+      darkObserver = null;
+    }
+    document.removeEventListener("click", handleDarkInteraction, true);
+    if (darkPolishTimer) {
+      clearTimeout(darkPolishTimer);
+      darkPolishTimer = null;
+    }
+  }
+
+  function applyTheme(theme) {
+    const isDark = theme === "dark";
+    document.documentElement.classList.toggle("ets-dark-theme", isDark);
+    try {
+      localStorage.setItem(STORAGE_KEY_THEME, isDark ? "dark" : "light");
+    } catch (_) {}
+    const btn = document.getElementById("ets-theme-btn");
+    const iconEl = document.getElementById("ets-theme-icon");
+    if (iconEl) {
+      iconEl.innerHTML = isDark ? ICON_SUN_SVG : ICON_MOON_SVG;
+    }
+    if (btn) {
+      btn.title = isDark ? "Включить светлую тему" : "Включить тёмную тему (бета)";
+    }
+    if (isDark) {
+      polishDarkThemeDOM();
+      startDarkObserver();
+    } else {
+      stopDarkObserver();
+      clearDarkThemeMarkers();
+    }
+  }
+
+  function markDarkThemeExemptElements() {
+    if (document.documentElement.classList.contains("ets-dark-theme")) {
+      polishDarkThemeDOM();
+    }
+  }
+
   function syncLayoutGeometry() {
     const panel = document.getElementById("ets-auto-panel");
     const fabWrap = document.getElementById("ets-auto-fab-wrap");
+    markDarkThemeExemptElements();
 
     // 1. Подгоняем высоту шапки сайдбара точно вровень с высотой шапки навигации ЕТС (панель всегда от top: 0 до bottom: 0, без скачков!)
     if (panel) {
@@ -998,11 +1320,20 @@
           <span>Автозаполнение ПЛ</span>
         </div>
         <div class="ets-p-header-actions">
+          <button class="ets-p-theme-btn" id="ets-theme-btn" type="button" title="Включить тёмную тему (бета)" aria-label="Сменить тему">
+            <span id="ets-theme-icon" class="ets-theme-icon">${ICON_MOON_SVG}</span>
+            <span class="ets-theme-beta">β</span>
+          </button>
           <button class="ets-p-ver-btn" id="ets-ver-btn" type="button" title="Обновление и настройки">
             <span>v${CURRENT_VERSION}</span>
             <span class="ets-ver-dot" id="ets-ver-dot"></span>
           </button>
         </div>
+      </div>
+
+      <div class="ets-p-beta-banner" id="ets-beta-banner">
+        <span class="ets-beta-tag">β</span>
+        <span>Тёмная тема находится в разработке — часть информации может отображаться некорректно.</span>
       </div>
 
       <div class="ets-p-update-banner" id="ets-update-banner">
@@ -1297,9 +1628,17 @@
     document.getElementById("ets-btn-reload-ext").addEventListener("click", reloadExtensionAndPage);
     document.getElementById("ets-update-reload-btn").addEventListener("click", runOneClickUpdate);
 
+    // Переключение темы (сохраняется между перезагрузками)
+    applyTheme(getSavedTheme());
+    document.getElementById("ets-theme-btn").addEventListener("click", () => {
+      const next = document.documentElement.classList.contains("ets-dark-theme") ? "light" : "dark";
+      applyTheme(next);
+    });
+
     // Автовыравнивание относительно шапки ЕТС, футера и виджета чата (чат может догрузиться позже)
     syncLayoutGeometry();
     window.addEventListener("resize", syncLayoutGeometry);
+    window.addEventListener("hashchange", () => setTimeout(syncLayoutGeometry, 250));
     let alignAttempts = 0;
     const alignTimer = setInterval(() => {
       syncLayoutGeometry();
@@ -1434,7 +1773,7 @@
         } else {
           setUpdateIndicators(false, "");
           if (!silent && updStatus) {
-            updStatus.textContent = "У вас установлена актуальная версия";
+            updStatus.textContent = "У вас установлена актуальная версия.";
           }
         }
       }
