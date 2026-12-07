@@ -11,7 +11,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.1.0";
+      : "1.2.0";
 
   let isRunning = false;
   let stopRequested = false;
@@ -1295,7 +1295,7 @@
     document.getElementById("ets-btn-download").addEventListener("click", downloadGarages);
     document.getElementById("ets-btn-check-update").addEventListener("click", () => checkForUpdates(false));
     document.getElementById("ets-btn-reload-ext").addEventListener("click", reloadExtensionAndPage);
-    document.getElementById("ets-update-reload-btn").addEventListener("click", reloadExtensionAndPage);
+    document.getElementById("ets-update-reload-btn").addEventListener("click", runOneClickUpdate);
 
     // Автовыравнивание относительно шапки ЕТС, футера и виджета чата (чат может догрузиться позже)
     syncLayoutGeometry();
@@ -1322,6 +1322,65 @@
     setTimeout(() => {
       window.location.reload();
     }, 750);
+  }
+
+  function runOneClickUpdate() {
+    const btn = document.getElementById("ets-update-reload-btn");
+    const updStatus = document.getElementById("ets-upd-status");
+    const bannerTxt = document.getElementById("ets-update-text");
+
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Обновление...";
+    }
+    if (updStatus) updStatus.textContent = "Скачивание и установка обновления...";
+
+    chrome.runtime.sendMessage(
+      {
+        type: "ETS_RUN_NATIVE_UPDATE",
+        repo: ghConfigCache.repo,
+        branch: ghConfigCache.branch,
+        path: ghConfigCache.path,
+      },
+      (resp) => {
+        if (chrome.runtime.lastError || !resp) {
+          const msg = chrome.runtime.lastError ? chrome.runtime.lastError.message : "нет ответа";
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Обновить";
+          }
+          if (updStatus) updStatus.textContent = `Ошибка обновления: ${msg}`;
+          appendLog(`[ОШИБКА] Обновление: ${msg}`, "err");
+          openLogPanel();
+          return;
+        }
+
+        if (!resp.ok) {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "Обновить";
+          }
+          const hint = resp.needsInstall
+            ? "Запустите 1 раз install_updater.bat (Windows) или install_updater_mac.sh (Mac)."
+            : resp.error;
+          if (updStatus) updStatus.textContent = hint;
+          appendLog(`[ОБНОВЛЕНИЕ] ${hint}`, "warn");
+          openLogPanel();
+          return;
+        }
+
+        const verStr = resp.version ? `v${resp.version}` : "новой версии";
+        if (bannerTxt) bannerTxt.textContent = `Обновлено до ${verStr}! Перезагрузка...`;
+        if (updStatus) updStatus.textContent = `Обновлено до ${verStr}! Перезагрузка страницы...`;
+        setTimeout(() => {
+          window.location.reload();
+        }, 900);
+      }
+    );
   }
 
   function setUpdateIndicators(hasUpdate, remoteVersion) {
@@ -1375,7 +1434,7 @@
         } else {
           setUpdateIndicators(false, "");
           if (!silent && updStatus) {
-            updStatus.textContent = `Установлена актуальная версия (v${resp.localVersion}).`;
+            updStatus.textContent = "У вас установлена актуальная версия";
           }
         }
       }

@@ -64,6 +64,43 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return;
   }
 
+  if (msg.type === "ETS_RUN_NATIVE_UPDATE") {
+    const repo = normalizeRepo(msg.repo);
+    const branch = (msg.branch || "main").trim() || "main";
+    const path = (msg.path ?? "current").trim();
+
+    try {
+      chrome.runtime.sendNativeMessage(
+        "com.ets.waybill_updater",
+        { action: "update", repo, branch, path },
+        (resp) => {
+          if (chrome.runtime.lastError) {
+            const errText = chrome.runtime.lastError.message || "Native host error";
+            const needsInstall = /not found|specified native messaging host/i.test(errText);
+            sendResponse({ ok: false, needsInstall, error: errText });
+            return;
+          }
+          if (!resp || !resp.ok) {
+            sendResponse({
+              ok: false,
+              needsInstall: false,
+              error: (resp && resp.error) || "Неизвестная ошибка обновления",
+            });
+            return;
+          }
+          sendResponse({ ok: true, version: resp.version || "" });
+          // Перезагружаем расширение с обновлёнными файлами на диске
+          setTimeout(() => {
+            chrome.runtime.reload();
+          }, 180);
+        }
+      );
+    } catch (err) {
+      sendResponse({ ok: false, needsInstall: true, error: err.message || String(err) });
+    }
+    return true;
+  }
+
   if (msg.type === "ETS_CHECK_UPDATE") {
     (async () => {
       try {

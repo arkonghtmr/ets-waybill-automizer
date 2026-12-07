@@ -4,3 +4,4 @@
 logs/
 __pycache__/
 *.pyc
+updater/com.ets.waybill_updater.json

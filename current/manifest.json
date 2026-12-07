@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "ЕТС — Автозаполнение ПЛ",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Автозаполнение дежурных путевых листов и фильтр просроченных заданий в ЕТС.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcYgeQy6+ox+03NhLSQvpDyGLBfUTo/MpEmM6tnozk+qe53oTe4dWx+1Po/lJgl8vOgeCl3LyXtMru9EJWpFMAWV5dKW3njQR735lPIDYv2ck+ugs6/yCQBBjQXEZo9FnwZ80lJstLnBKKkXcjxgV9iwN0ISCWL16E+7OX1yv9BbEfhsrM/jvLUsEHdNXd90O4OH1BRIBTQ6XHyMx5K8z1TtBV93MFlSfNiNC4cMzIEHEZ/IEotJt5sWM23+Qv/OFTIdPeVOGHlNyDLsgW0RK3KdiCPgCIHp8ItNGSoblDC6xGfxsfUa78FxOjGJl4ByaizKUEkrjsRsEYrkTCiuYwIDAQAB",
   "icons": {
     "128": "icon.png"
   },
@@ -12,6 +13,9 @@
       "128": "icon.png"
     }
   },
+  "permissions": [
+    "nativeMessaging"
+  ],
   "host_permissions": [
     "https://api.github.com/*",
     "https://raw.githubusercontent.com/*"
@@ -24,23 +28,15 @@
       "matches": [
         "https://ets.mos.ru/*"
       ],
-      "js": [
-        "content.js"
-      ],
-      "css": [
-        "panel.css"
-      ],
+      "js": ["content.js"],
+      "css": ["panel.css"],
       "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": [
-        "github.json"
-      ],
-      "matches": [
-        "https://ets.mos.ru/*"
-      ]
+      "resources": ["github.json"],
+      "matches": ["https://ets.mos.ru/*"]
     }
   ]
 }
