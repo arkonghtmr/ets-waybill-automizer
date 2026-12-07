@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ЕТС — Автозаполнение ПЛ",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Автозаполнение дежурных путевых листов и фильтр просроченных заданий в ЕТС.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwcYgeQy6+ox+03NhLSQvpDyGLBfUTo/MpEmM6tnozk+qe53oTe4dWx+1Po/lJgl8vOgeCl3LyXtMru9EJWpFMAWV5dKW3njQR735lPIDYv2ck+ugs6/yCQBBjQXEZo9FnwZ80lJstLnBKKkXcjxgV9iwN0ISCWL16E+7OX1yv9BbEfhsrM/jvLUsEHdNXd90O4OH1BRIBTQ6XHyMx5K8z1TtBV93MFlSfNiNC4cMzIEHEZ/IEotJt5sWM23+Qv/OFTIdPeVOGHlNyDLsgW0RK3KdiCPgCIHp8ItNGSoblDC6xGfxsfUa78FxOjGJl4ByaizKUEkrjsRsEYrkTCiuYwIDAQAB",
   "icons": {

@@ -42,7 +42,12 @@ def main():
             send_msg({"ok": False, "error": "Unknown action"})
             return
 
-        base_dir = Path(__file__).resolve().parent.parent
+        script_dir = Path(__file__).resolve().parent
+        target_file = script_dir / "target_dir.txt"
+        if target_file.exists():
+            base_dir = Path(target_file.read_text(encoding="utf-8").strip())
+        else:
+            base_dir = script_dir.parent
         current_dir = base_dir / "current"
         cfg = {}
         cfg_path = current_dir / "github.json"
@@ -87,6 +92,11 @@ def main():
 
         new_ver = json.loads((current_dir / "manifest.json").read_text(encoding="utf-8")).get("version", "")
         send_msg({"ok": True, "version": new_ver})
+    except PermissionError as exc:
+        send_msg({
+            "ok": False,
+            "error": f"Нет доступа к папке расширения ({exc}). На macOS выдайте браузеру «Доступ к диску» или перенесите папку из «Документы».",
+        })
     except Exception as exc:
         send_msg({"ok": False, "error": str(exc)})
 

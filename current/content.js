@@ -12,7 +12,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.3.0";
+      : "1.3.1";
 
   let isRunning = false;
   let stopRequested = false;
@@ -21,6 +21,8 @@
   let activeTab = "pl"; // "pl" | "tasks" | "settings"
   let prevWorkTab = "pl";
   let updateCheckedOnce = false;
+  let updateAvailable = false;
+  let updateBannerDismissed = false;
   let ghConfigCache = { repo: "arkonghtmr/ets-waybill-automizer", branch: "main", path: "current" };
 
   // ---------------------------------------------------------------------------
@@ -1338,9 +1340,17 @@
 
       <div class="ets-p-update-banner" id="ets-update-banner">
         <span id="ets-update-text" style="font-weight:700;"></span>
-        <button class="ets-p-btn ets-p-btn-green" id="ets-update-reload-btn" type="button" style="padding:4px 10px; font-size:12px;">
-          Обновить
-        </button>
+        <div class="ets-p-update-actions">
+          <button class="ets-p-btn ets-p-btn-green" id="ets-update-reload-btn" type="button" style="padding:4px 10px; font-size:12px;">
+            Обновить
+          </button>
+          <button class="ets-p-update-close" id="ets-update-close-btn" type="button" title="Скрыть уведомление" aria-label="Скрыть уведомление">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="ets-p-tabs-bar">
@@ -1624,9 +1634,20 @@
       }
     });
     document.getElementById("ets-btn-download").addEventListener("click", downloadGarages);
-    document.getElementById("ets-btn-check-update").addEventListener("click", () => checkForUpdates(false));
+    document.getElementById("ets-btn-check-update").addEventListener("click", () => {
+      if (updateAvailable) {
+        runOneClickUpdate();
+      } else {
+        checkForUpdates(false);
+      }
+    });
     document.getElementById("ets-btn-reload-ext").addEventListener("click", reloadExtensionAndPage);
     document.getElementById("ets-update-reload-btn").addEventListener("click", runOneClickUpdate);
+    document.getElementById("ets-update-close-btn").addEventListener("click", () => {
+      updateBannerDismissed = true;
+      const banner = document.getElementById("ets-update-banner");
+      if (banner) banner.classList.remove("visible");
+    });
 
     // Переключение темы (сохраняется между перезагрузками)
     applyTheme(getSavedTheme());
@@ -1665,6 +1686,7 @@
 
   function runOneClickUpdate() {
     const btn = document.getElementById("ets-update-reload-btn");
+    const settingsBtn = document.getElementById("ets-btn-check-update");
     const updStatus = document.getElementById("ets-upd-status");
     const bannerTxt = document.getElementById("ets-update-text");
 
@@ -1672,10 +1694,18 @@
       return;
     }
 
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Обновление...";
-    }
+    const setUpdateBtnsState = (busy) => {
+      if (btn) {
+        btn.disabled = busy;
+        btn.textContent = busy ? "Обновление..." : "Обновить";
+      }
+      if (settingsBtn && updateAvailable) {
+        settingsBtn.disabled = busy;
+        settingsBtn.textContent = busy ? "Обновление..." : "Обновить";
+      }
+    };
+
+    setUpdateBtnsState(true);
     if (updStatus) updStatus.textContent = "Скачивание и установка обновления...";
 
     chrome.runtime.sendMessage(
@@ -1688,10 +1718,7 @@
       (resp) => {
         if (chrome.runtime.lastError || !resp) {
           const msg = chrome.runtime.lastError ? chrome.runtime.lastError.message : "нет ответа";
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = "Обновить";
-          }
+          setUpdateBtnsState(false);
           if (updStatus) updStatus.textContent = `Ошибка обновления: ${msg}`;
           appendLog(`[ОШИБКА] Обновление: ${msg}`, "err");
           openLogPanel();
@@ -1699,10 +1726,7 @@
         }
 
         if (!resp.ok) {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = "Обновить";
-          }
+          setUpdateBtnsState(false);
           const hint = resp.needsInstall
             ? "Запустите 1 раз install_updater.bat (Windows) или install_updater_mac.sh (Mac)."
             : resp.error;
@@ -1723,16 +1747,30 @@
   }
 
   function setUpdateIndicators(hasUpdate, remoteVersion) {
+    updateAvailable = Boolean(hasUpdate);
     const banner = document.getElementById("ets-update-banner");
     const txt = document.getElementById("ets-update-text");
     const fabDot = document.getElementById("ets-fab-dot");
     const verDot = document.getElementById("ets-ver-dot");
+    const settingsBtn = document.getElementById("ets-btn-check-update");
+
     if (banner && txt) {
       if (hasUpdate) {
         txt.textContent = `Доступно обновление v${remoteVersion}`;
-        banner.classList.add("visible");
+        if (!updateBannerDismissed) {
+          banner.classList.add("visible");
+        }
       } else {
         banner.classList.remove("visible");
+      }
+    }
+    if (settingsBtn) {
+      if (hasUpdate) {
+        settingsBtn.textContent = "Обновить";
+        settingsBtn.className = "ets-p-btn ets-p-btn-green";
+      } else {
+        settingsBtn.textContent = "Проверить обновления";
+        settingsBtn.className = "ets-p-btn ets-p-btn-dark";
       }
     }
     if (fabDot) fabDot.classList.toggle("visible", hasUpdate);
@@ -1768,7 +1806,7 @@
         if (resp.hasUpdate) {
           setUpdateIndicators(true, resp.remoteVersion);
           if (updStatus) {
-            updStatus.textContent = `Доступно обновление v${resp.remoteVersion} (у вас v${resp.localVersion}).`;
+            updStatus.textContent = `Доступно обновление v${resp.remoteVersion}.`;
           }
         } else {
           setUpdateIndicators(false, "");

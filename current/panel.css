@@ -287,7 +287,7 @@ html.ets-dark-theme #ets-auto-panel .ets-p-theme-btn .ets-theme-beta {
   display: none;
   background: #edf7e1;
   border-bottom: 1px solid #c5e1a5;
-  padding: 8px 14px;
+  padding: 8px 10px 8px 14px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -297,6 +297,38 @@ html.ets-dark-theme #ets-auto-panel .ets-p-theme-btn .ets-theme-beta {
 }
 .ets-p-update-banner.visible {
   display: flex;
+}
+.ets-p-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ets-p-update-close {
+  background: transparent;
+  border: none;
+  color: #2e5d12;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  transition: background 0.12s, opacity 0.12s;
+}
+.ets-p-update-close:hover {
+  background: rgba(46, 93, 18, 0.12);
+  opacity: 1;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-update-close {
+  color: #a5d6a7;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-update-close:hover {
+  background: rgba(165, 214, 167, 0.16);
+  color: #fff;
 }
 
 /* Сегментированный переключатель ПЛ / Задания */

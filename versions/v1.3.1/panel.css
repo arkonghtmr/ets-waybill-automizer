@@ -1,0 +1,1295 @@
+/* ==================== Круглая кнопка над чатом (Вариант A) ==================== */
+#ets-auto-fab-wrap {
+  position: fixed;
+  right: 6px;
+  bottom: 100px;
+  z-index: 2147483646 !important;
+  display: flex;
+  align-items: center;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+#ets-auto-fab-wrap.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.85);
+}
+
+#ets-auto-fab-tip {
+  position: absolute;
+  right: 68px;
+  white-space: nowrap;
+  background: #2f2f2f;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: 4px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+#ets-auto-fab-wrap:hover #ets-auto-fab-tip {
+  opacity: 1;
+}
+
+#ets-auto-fab {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: none;
+  background: #7ab839;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+#ets-auto-fab:hover {
+  background: #6ca630;
+}
+#ets-auto-fab:active {
+  transform: scale(0.95);
+}
+
+#ets-fab-dot {
+  display: none;
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e53935;
+  border: 2px solid #fff;
+}
+#ets-fab-dot.visible {
+  display: block;
+}
+
+/* ==================== Боковая панель (Сайдбар ЕТС, Вариант 2) ==================== */
+#ets-auto-panel {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 376px;
+  max-width: 95vw;
+  z-index: 2147483647 !important;
+  background: #ffffff;
+  color: #222;
+  border-left: 1px solid #cfcfcf;
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.2);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: hidden;
+}
+
+/* Сжатие интерфейса ЕТС при открытом сайдбаре (синхронно без дёргания) */
+html.ets-sidebar-open body {
+  padding-right: 376px !important;
+  box-sizing: border-box !important;
+  overflow-x: hidden;
+}
+html.ets-sidebar-open #modal_container,
+html.ets-sidebar-open #modal-waybill {
+  right: 376px !important;
+  max-width: calc(100vw - 376px) !important;
+}
+html.ets-sidebar-open #chat21-container,
+html.ets-sidebar-open #chat21-container * {
+  z-index: 100 !important;
+}
+html.ets-sidebar-open #chat21-container {
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+#ets-auto-panel.open {
+  transform: translateX(0);
+}
+#ets-auto-panel * {
+  box-sizing: border-box;
+}
+
+/* Шапка сайдбара — высота подстраивается точно вровень с шапкой ЕТС */
+.ets-p-header {
+  background: #2f2f2f;
+  color: #fff;
+  min-height: 50px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  user-select: none;
+}
+.ets-p-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ets-p-badge {
+  background: #7ab839;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.3px;
+}
+.ets-p-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ets-p-ver-btn {
+  background: #3d3d3d;
+  border: 1px solid #4d4d4d;
+  color: #e0e0e0;
+  font-size: 12px;
+  font-weight: 600;
+  height: 26px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 9px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ets-p-ver-btn:hover,
+.ets-p-ver-btn.active {
+  background: #4f4f4f;
+  border-color: #666;
+  color: #fff;
+}
+.ets-p-theme-btn {
+  position: relative;
+  background: #3d3d3d;
+  border: 1px solid #4d4d4d;
+  color: #e0e0e0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ets-p-theme-btn .ets-theme-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.ets-p-theme-btn .ets-theme-beta {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 2px;
+  border-radius: 999px;
+  background: #d97706;
+  border: 1.5px solid #2b2b2b;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.ets-p-theme-btn:hover {
+  background: #4f4f4f;
+  border-color: #666;
+  color: #fff;
+}
+.ets-ver-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e53935;
+}
+.ets-ver-dot.visible {
+  display: inline-block;
+}
+.ets-p-close {
+  background: #3d3d3d;
+  border: 1px solid #4d4d4d;
+  color: #e0e0e0;
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ets-p-close:hover {
+  background: #4f4f4f;
+  border-color: #666;
+  color: #fff;
+}
+
+/* Плашка бета-режима тёмной темы (видна только при включённой тёмной теме) */
+.ets-p-beta-banner {
+  display: none;
+  background: #2b2314;
+  border-bottom: 1px solid #57431b;
+  padding: 6px 14px;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #f3cf86;
+  flex-shrink: 0;
+}
+.ets-p-beta-banner .ets-beta-tag {
+  background: #d97706;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-beta-banner {
+  display: flex;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-theme-btn .ets-theme-beta {
+  border-color: #14171b;
+}
+
+/* Баннер обновления */
+.ets-p-update-banner {
+  display: none;
+  background: #edf7e1;
+  border-bottom: 1px solid #c5e1a5;
+  padding: 8px 10px 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #2e5d12;
+  flex-shrink: 0;
+}
+.ets-p-update-banner.visible {
+  display: flex;
+}
+.ets-p-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ets-p-update-close {
+  background: transparent;
+  border: none;
+  color: #2e5d12;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.72;
+  transition: background 0.12s, opacity 0.12s;
+}
+.ets-p-update-close:hover {
+  background: rgba(46, 93, 18, 0.12);
+  opacity: 1;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-update-close {
+  color: #a5d6a7;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-update-close:hover {
+  background: rgba(165, 214, 167, 0.16);
+  color: #fff;
+}
+
+/* Сегментированный переключатель ПЛ / Задания */
+.ets-p-tabs-bar {
+  background: #f2f2f2;
+  border-bottom: 1px solid #dcdcdc;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+.ets-p-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #e2e2e2;
+  padding: 2px;
+  border-radius: 4px;
+}
+.ets-p-seg-btn {
+  border: none;
+  background: transparent;
+  color: #555;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.ets-p-seg-btn.active {
+  background: #fff;
+  color: #222;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* Тело сайдбара */
+.ets-p-body {
+  padding: 13px 14px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ets-p-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ets-p-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ets-p-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #333;
+  white-space: nowrap;
+}
+.ets-p-count-badge {
+  background: #deebff;
+  color: #1754a8;
+  font-size: 11.5px;
+  font-weight: 700;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ets-p-mini-btn {
+  border: 1px solid #d4d4d4;
+  background: #f2f2f2;
+  color: #333;
+  border-radius: 3px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin: 0;
+}
+.ets-p-mini-btn:hover {
+  background: #e4e4e4;
+}
+
+.ets-p-input {
+  height: 32px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  color: #222;
+  background: #fff;
+  width: 100%;
+  line-height: 30px;
+}
+select.ets-p-input {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 28px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+  cursor: pointer;
+}
+.ets-p-input:focus,
+.ets-p-textarea:focus {
+  outline: none;
+  border-color: #7ab839;
+}
+.ets-p-textarea {
+  width: 100%;
+  height: 112px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  padding: 7px 9px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12.5px;
+  color: #222;
+  background: #fff;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.ets-p-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #333;
+  cursor: pointer;
+  user-select: none;
+}
+.ets-p-check-row input {
+  accent-color: #387c35;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.ets-p-info-card {
+  background: #f7f7f7;
+  border: 1px solid #e0e0e0;
+  border-radius: 3px;
+  padding: 10px 11px;
+  font-size: 12.5px;
+  color: #333;
+  line-height: 1.45;
+}
+
+/* Прогресс и сворачиваемый журнал */
+.ets-p-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+.ets-p-prog-track {
+  width: 100%;
+  height: 7px;
+  background: #e6e6e6;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ets-p-prog-fill {
+  height: 100%;
+  width: 0%;
+  background: #7ab839;
+  transition: width 0.2s ease;
+}
+.ets-p-counters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.ets-p-pills {
+  display: flex;
+  gap: 5px;
+}
+.ets-pill {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ets-pill-ok { background: #edf7e1; color: #2e7d32; }
+.ets-pill-warn { background: #fff8e1; color: #b26a00; }
+.ets-pill-err { background: #ffebee; color: #c62828; }
+
+.ets-p-link-btn {
+  background: none;
+  border: none;
+  color: #555;
+  text-decoration: underline;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.ets-p-link-btn:hover {
+  color: #222;
+}
+
+.ets-p-status {
+  font-size: 12px;
+  color: #444;
+  line-height: 1.35;
+}
+
+.ets-p-drybar {
+  display: none;
+  background: #fff3e0;
+  border: 1px solid #ffb74d;
+  border-radius: 3px;
+  padding: 9px 10px;
+  flex-direction: column;
+  gap: 7px;
+}
+.ets-p-drybar.visible {
+  display: flex;
+}
+
+.ets-p-log {
+  display: none;
+  background: #222;
+  color: #e6e6e6;
+  border-radius: 3px;
+  padding: 8px 9px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 11.5px;
+  max-height: 155px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+}
+.ets-p-log.open {
+  display: block;
+}
+.ets-log-ok { color: #9ccc65; }
+.ets-log-warn { color: #ffd54f; }
+.ets-log-err { color: #ff8a80; }
+.ets-log-info { color: #cfd8dc; }
+
+/* Кнопки в стиле ЕТС */
+.ets-p-btn {
+  border: none;
+  border-radius: 3px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.12s;
+}
+.ets-p-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ets-p-btn-green { background: #387c35; color: #fff; }
+.ets-p-btn-green:hover:not(:disabled) { background: #2d662b; }
+.ets-p-btn-dark { background: #4d4d4d; color: #fff; }
+.ets-p-btn-dark:hover:not(:disabled) { background: #3a3a3a; }
+.ets-p-btn-red { background: #c62828; color: #fff; }
+.ets-p-btn-red:hover:not(:disabled) { background: #a21e1e; }
+.ets-p-btn-gray { background: #e4e4e4; color: #222; }
+.ets-p-btn-gray:hover:not(:disabled) { background: #d4d4d4; }
+.ets-p-btn-amber { background: #e65100; color: #fff; }
+.ets-p-btn-amber:hover:not(:disabled) { background: #bf4200; }
+
+/* Закреплённый футер сайдбара (как футер модалок ЕТС) */
+.ets-p-footer {
+  background: #efefef;
+  border-top: 1px solid #d9d9d9;
+  padding: 10px 14px;
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ets-p-footer.hidden {
+  display: none;
+}
+
+.ets-p-section-hidden {
+  display: none !important;
+}
+
+/* ==================== Тёмная тема: единая палитра с сайдбаром (нативный Dark Mode) ==================== */
+html.ets-dark-theme {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+  color-scheme: dark;
+}
+html.ets-dark-theme body {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+}
+
+/* Основные области и контейнеры ЕТС (без filter:invert — модалки всегда отображаются!) */
+html.ets-dark-theme #container,
+html.ets-dark-theme #root,
+html.ets-dark-theme #app,
+html.ets-dark-theme main,
+html.ets-dark-theme article,
+html.ets-dark-theme form,
+html.ets-dark-theme fieldset,
+html.ets-dark-theme [class*="MainPage"],
+html.ets-dark-theme [class*="PageContainer"],
+html.ets-dark-theme [class*="EtsPage"],
+html.ets-dark-theme [class*="Registry"],
+html.ets-dark-theme [class*="ContentWrapper"],
+html.ets-dark-theme [data-ets-dark-bg="1"] {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+  border-color: #323740 !important;
+}
+
+/* Карточки, виджеты, панели, всплывающие блоки (как .ets-p-info-card в сайдбаре: #242931) */
+html.ets-dark-theme [class*="Dashboard"] > div,
+html.ets-dark-theme [class*="Card"],
+html.ets-dark-theme [class*="Widget"],
+html.ets-dark-theme [class*="Panel"],
+html.ets-dark-theme .panel,
+html.ets-dark-theme .panel-body,
+html.ets-dark-theme .well,
+html.ets-dark-theme [data-ets-dark-surface="1"] {
+  background-color: #242931 !important;
+  color: #e4e7ec !important;
+  border-color: #353c47 !important;
+}
+
+/* Верхняя панель навигации и футер ЕТС (как .ets-p-header #14171b и .ets-p-footer #16191e) */
+html.ets-dark-theme [data-ets-dark-navbar="1"] {
+  background-color: #14171b !important;
+  border-bottom: 1px solid #2b3038 !important;
+}
+html.ets-dark-theme [data-ets-dark-navbar="1"] [data-ets-nav-subbox="1"] {
+  background-color: #1c2026 !important;
+  border-color: #2b3038 !important;
+}
+html.ets-dark-theme [data-ets-dark-navbar="1"] a:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-navbar="1"] button:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-navbar="1"] span:not([data-ets-logo="1"]) {
+  color: #d6dbe3 !important;
+}
+/* Активная, открытая или наведённая вкладка в навигации (как активный сегмент сайдбара #343b46) */
+html.ets-dark-theme [data-ets-dark-navbar="1"] li.open > a:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-navbar="1"] li.active > a:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-navbar="1"] li.open,
+html.ets-dark-theme [data-ets-dark-navbar="1"] li.active,
+html.ets-dark-theme [data-ets-dark-navbar="1"] a[aria-expanded="true"]:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-navbar="1"] a:not([data-ets-logo="1"]):hover,
+html.ets-dark-theme [data-ets-dark-navbar="1"] a:not([data-ets-logo="1"]):focus,
+html.ets-dark-theme [data-ets-dark-navbar="1"] button:not([data-ets-logo="1"]):hover,
+html.ets-dark-theme [data-ets-dark-navbar="1"] button:not([data-ets-logo="1"]):focus,
+html.ets-dark-theme [data-ets-dark-nav-active="1"] {
+  background-color: #343b46 !important;
+  color: #ffffff !important;
+  border-color: #48505f !important;
+}
+html.ets-dark-theme [data-ets-dark-nav-active="1"] a:not([data-ets-logo="1"]),
+html.ets-dark-theme [data-ets-dark-nav-active="1"] span:not([data-ets-logo="1"]) {
+  color: #ffffff !important;
+}
+
+html.ets-dark-theme [data-ets-dark-footer="1"] {
+  background-color: #16191e !important;
+  border-top: 1px solid #2b3038 !important;
+  color: #aeb6c2 !important;
+}
+html.ets-dark-theme [data-ets-dark-footer="1"] a,
+html.ets-dark-theme [data-ets-dark-footer="1"] span {
+  color: #aeb6c2 !important;
+}
+
+/* Выпадающие меню навигации (включая вложенные подменю НСИ / Отчёты) */
+html.ets-dark-theme ul.dropdown-menu,
+html.ets-dark-theme [class*="DropdownMenu"],
+html.ets-dark-theme [class*="SubMenu"],
+html.ets-dark-theme [class*="MenuList"],
+html.ets-dark-theme .ant-dropdown-menu,
+html.ets-dark-theme .ant-menu,
+html.ets-dark-theme .ant-menu-sub,
+html.ets-dark-theme [role="menu"] {
+  background-color: #242931 !important;
+  border: 1px solid #353c47 !important;
+  color: #e4e7ec !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
+}
+html.ets-dark-theme ul.dropdown-menu li,
+html.ets-dark-theme ul.dropdown-menu a,
+html.ets-dark-theme [class*="DropdownMenu"] a,
+html.ets-dark-theme [class*="DropdownMenu"] div,
+html.ets-dark-theme [class*="SubMenu"] a,
+html.ets-dark-theme [class*="SubMenu"] div,
+html.ets-dark-theme .ant-dropdown-menu-item,
+html.ets-dark-theme .ant-menu-item,
+html.ets-dark-theme [role="menuitem"] {
+  color: #e4e7ec !important;
+  background-color: transparent !important;
+}
+html.ets-dark-theme ul.dropdown-menu li.dropdown-header,
+html.ets-dark-theme ul.dropdown-menu li.disabled,
+html.ets-dark-theme ul.dropdown-menu li.disabled > a,
+html.ets-dark-theme [class*="DropdownMenu"] [class*="Header"],
+html.ets-dark-theme [class*="DropdownMenu"] [class*="Title"],
+html.ets-dark-theme [class*="DropdownMenu"] span {
+  color: #9aa3b2 !important;
+}
+html.ets-dark-theme ul.dropdown-menu li.divider {
+  background-color: #353c47 !important;
+}
+html.ets-dark-theme ul.dropdown-menu a:hover,
+html.ets-dark-theme ul.dropdown-menu li:not(.dropdown-header):not(.divider):hover,
+html.ets-dark-theme [class*="DropdownMenu"] a:hover,
+html.ets-dark-theme [class*="SubMenu"] a:hover,
+html.ets-dark-theme .ant-dropdown-menu-item:hover,
+html.ets-dark-theme .ant-menu-item:hover,
+html.ets-dark-theme [role="menuitem"]:hover {
+  background-color: #343b46 !important;
+  color: #ffffff !important;
+}
+
+/* Заголовки, подписи, ссылки и текст по всему сайту ЕТС (включая порталы вне #container, например «Справка») */
+html.ets-dark-theme #container h1,
+html.ets-dark-theme #container h2,
+html.ets-dark-theme #container h3,
+html.ets-dark-theme #container h4,
+html.ets-dark-theme #container h5,
+html.ets-dark-theme #container h6,
+html.ets-dark-theme #container label,
+html.ets-dark-theme #container p,
+html.ets-dark-theme #container b,
+html.ets-dark-theme #container strong,
+html.ets-dark-theme #container legend,
+html.ets-dark-theme #modal_container h1,
+html.ets-dark-theme #modal_container h2,
+html.ets-dark-theme #modal_container h3,
+html.ets-dark-theme #modal_container h4,
+html.ets-dark-theme #modal_container h5,
+html.ets-dark-theme #modal_container h6,
+html.ets-dark-theme #modal_container label,
+html.ets-dark-theme #modal_container p,
+html.ets-dark-theme #modal_container b,
+html.ets-dark-theme #modal_container strong,
+html.ets-dark-theme #modal_container legend,
+html.ets-dark-theme .modal-title,
+html.ets-dark-theme .ant-modal-title {
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme [data-ets-dark-text="1"] {
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme #container a:not([data-ets-dark-nav-active]):not([data-ets-logo="1"]),
+html.ets-dark-theme #modal_container a {
+  color: #90caf9;
+}
+html.ets-dark-theme #container a:hover,
+html.ets-dark-theme #modal_container a:hover {
+  color: #bbdefb;
+}
+html.ets-dark-theme [class*="ErrorField"],
+html.ets-dark-theme .error {
+  color: #ef9a9a !important;
+}
+
+/* Панель фильтров и тулбар (как .ets-p-tabs-bar #171a1f) */
+html.ets-dark-theme [class*="EtsFilters"],
+html.ets-dark-theme [class*="FilterPanel"],
+html.ets-dark-theme [class*="EtsHeader"] {
+  background-color: #171a1f !important;
+  border-color: #2b3038 !important;
+  color: #e4e7ec !important;
+}
+
+/* Таблицы (Журнал ПЛ, Задания, Реестр ТС и др.) */
+html.ets-dark-theme table {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+  border-color: #323740 !important;
+}
+html.ets-dark-theme thead,
+html.ets-dark-theme thead th,
+html.ets-dark-theme [class*="EtsTheadTh"] {
+  background-color: #242931 !important;
+  color: #e4e7ec !important;
+  border-color: #353c47 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"],
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"] td {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"]:nth-child(even),
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"]:nth-child(even) td {
+  background-color: #21252c !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"]:hover,
+html.ets-dark-theme tbody tr[data-ets-row-tint="default"]:hover td {
+  background-color: #2c323c !important;
+}
+html.ets-dark-theme tbody td,
+html.ets-dark-theme [class*="EtsTbodyTrTd"] {
+  color: #e4e7ec !important;
+  border-color: #2e343e !important;
+}
+
+/* Цветные строки в тон бейджей сайдбара (синие активные ПЛ #1e3148, красные Реестр ТС #3d1d1f, зелёные #1d3520) */
+html.ets-dark-theme tbody tr[data-ets-row-tint="blue"],
+html.ets-dark-theme tbody tr[data-ets-row-tint="blue"] td {
+  background-color: #1e3148 !important;
+  color: #e4f1fe !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="blue"]:hover,
+html.ets-dark-theme tbody tr[data-ets-row-tint="blue"]:hover td {
+  background-color: #253d59 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="red"],
+html.ets-dark-theme tbody tr[data-ets-row-tint="red"] td {
+  background-color: #3d1d1f !important;
+  color: #fde8e8 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="red"]:hover,
+html.ets-dark-theme tbody tr[data-ets-row-tint="red"]:hover td {
+  background-color: #4e2528 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="green"],
+html.ets-dark-theme tbody tr[data-ets-row-tint="green"] td {
+  background-color: #1d3520 !important;
+  color: #e2f5e4 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="green"]:hover,
+html.ets-dark-theme tbody tr[data-ets-row-tint="green"]:hover td {
+  background-color: #254429 !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="yellow"],
+html.ets-dark-theme tbody tr[data-ets-row-tint="yellow"] td {
+  background-color: #3a2e14 !important;
+  color: #fff3cd !important;
+}
+html.ets-dark-theme tbody tr[data-ets-row-tint="yellow"]:hover,
+html.ets-dark-theme tbody tr[data-ets-row-tint="yellow"]:hover td {
+  background-color: #4a3b1a !important;
+}
+
+/* Кнопки на сайте ЕТС — точно в палитре сайдбара (.ets-p-btn-gray, .ets-p-btn-green, .ets-p-btn-red) */
+html.ets-dark-theme button[data-ets-btn-dark="1"] {
+  background-color: #2c323c !important;
+  color: #e4e7ec !important;
+  border: 1px solid #3b424e !important;
+}
+html.ets-dark-theme button[data-ets-btn-dark="1"]:hover:not(:disabled) {
+  background-color: #39404d !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme button[data-ets-btn-ghost="1"] {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: #d6dbe3 !important;
+}
+html.ets-dark-theme button[data-ets-btn-ghost="1"]:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme button[data-ets-btn-ghost="1"]:disabled {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: #6b7380 !important;
+  opacity: 0.55;
+}
+html.ets-dark-theme button[data-ets-btn-green="1"] {
+  background-color: #387c35 !important;
+  border: 1px solid #449141 !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme button[data-ets-btn-green="1"]:hover:not(:disabled) {
+  background-color: #2d662b !important;
+}
+html.ets-dark-theme button[data-ets-btn-red="1"] {
+  background-color: #c62828 !important;
+  border: 1px solid #d63838 !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme button[data-ets-btn-red="1"]:hover:not(:disabled) {
+  background-color: #a21e1e !important;
+}
+html.ets-dark-theme button[data-ets-btn-dark="1"]:disabled,
+html.ets-dark-theme button[data-ets-btn-green="1"]:disabled,
+html.ets-dark-theme button[data-ets-btn-red="1"]:disabled {
+  background-color: #22262d !important;
+  color: #6b7380 !important;
+  border-color: #2e343e !important;
+}
+/* Иконки (SVG / glyphicon / span / img) внутри тёмных кнопок — чтобы чёрные иконки типа ДУТ стали светлыми */
+html.ets-dark-theme button[data-ets-btn-dark="1"] i,
+html.ets-dark-theme button[data-ets-btn-dark="1"] span,
+html.ets-dark-theme button[data-ets-btn-dark="1"] .glyphicon,
+html.ets-dark-theme button[data-ets-btn-ghost="1"] i,
+html.ets-dark-theme button[data-ets-btn-ghost="1"] span,
+html.ets-dark-theme button[data-ets-btn-ghost="1"] .glyphicon,
+html.ets-dark-theme [data-ets-dark-icon="1"] {
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme button[data-ets-btn-dark="1"] img,
+html.ets-dark-theme button[data-ets-btn-ghost="1"] img {
+  filter: invert(0.9) brightness(1.15);
+}
+html.ets-dark-theme [data-ets-dark-icon="1"] svg,
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-fill="1"],
+html.ets-dark-theme button[data-ets-btn-ghost="1"] svg[data-ets-dark-svg-fill="1"] {
+  fill: #e4e7ec !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-fill="1"] path:not([fill="none"]),
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-fill="1"] rect:not([fill="none"]),
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-fill="1"] circle:not([fill="none"]),
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-fill="1"] polygon:not([fill="none"]),
+html.ets-dark-theme button[data-ets-btn-ghost="1"] svg[data-ets-dark-svg-fill="1"] path:not([fill="none"]),
+html.ets-dark-theme button[data-ets-btn-ghost="1"] svg[data-ets-dark-svg-fill="1"] rect:not([fill="none"]) {
+  fill: #e4e7ec !important;
+}
+html.ets-dark-theme button[data-ets-btn-dark="1"] svg[data-ets-dark-svg-stroke="1"] *,
+html.ets-dark-theme button[data-ets-btn-ghost="1"] svg[data-ets-dark-svg-stroke="1"] * {
+  stroke: #e4e7ec !important;
+}
+
+/* Поля ввода, React-Select, Ant Design DatePicker (редактируемые чуть светлее, заблокированные — темнее, как в светлой теме) */
+html.ets-dark-theme #container input:not([type="checkbox"]):not([type="radio"]),
+html.ets-dark-theme #container textarea,
+html.ets-dark-theme #container select,
+html.ets-dark-theme #modal_container input:not([type="checkbox"]):not([type="radio"]),
+html.ets-dark-theme #modal_container textarea,
+html.ets-dark-theme #modal_container select,
+html.ets-dark-theme .ant-picker,
+html.ets-dark-theme .react-select__control {
+  background-color: #2b313b !important;
+  border-color: #434b59 !important;
+  color: #f0f3f7 !important;
+}
+html.ets-dark-theme #container input:not([type="checkbox"]):not([type="radio"])::placeholder,
+html.ets-dark-theme #container textarea::placeholder,
+html.ets-dark-theme #modal_container input:not([type="checkbox"]):not([type="radio"])::placeholder,
+html.ets-dark-theme #modal_container textarea::placeholder {
+  color: #848d9b !important;
+  opacity: 1 !important;
+}
+html.ets-dark-theme #container input:not([type="checkbox"]):not([type="radio"]):focus,
+html.ets-dark-theme #container textarea:focus,
+html.ets-dark-theme #modal_container input:not([type="checkbox"]):not([type="radio"]):focus,
+html.ets-dark-theme #modal_container textarea:focus,
+html.ets-dark-theme .ant-picker-focused {
+  border-color: #7ab839 !important;
+}
+html.ets-dark-theme input[type="checkbox"],
+html.ets-dark-theme input[type="radio"] {
+  accent-color: #7ab839;
+}
+html.ets-dark-theme #container input:disabled,
+html.ets-dark-theme #container input[readonly],
+html.ets-dark-theme #container textarea:disabled,
+html.ets-dark-theme #container textarea[readonly],
+html.ets-dark-theme #modal_container input:disabled,
+html.ets-dark-theme #modal_container input[readonly],
+html.ets-dark-theme #modal_container textarea:disabled,
+html.ets-dark-theme #modal_container textarea[readonly],
+html.ets-dark-theme .ant-picker-disabled,
+html.ets-dark-theme .react-select--is-disabled .react-select__control {
+  background-color: #181b20 !important;
+  color: #9aa3b2 !important;
+  border-color: #2e343e !important;
+}
+html.ets-dark-theme .react-select__single-value,
+html.ets-dark-theme .react-select__input,
+html.ets-dark-theme .react-select__input input {
+  color: #eceff4 !important;
+}
+html.ets-dark-theme .react-select__placeholder {
+  color: #848d9b !important;
+}
+html.ets-dark-theme .react-select__menu {
+  background-color: #242931 !important;
+  border: 1px solid #353c47 !important;
+}
+html.ets-dark-theme .react-select__option {
+  background-color: #242931 !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme .react-select__option--is-focused,
+html.ets-dark-theme .react-select__option:hover {
+  background-color: #343b46 !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme .react-select__multi-value {
+  background-color: #1e3148 !important;
+  border: 1px solid #2e4a6d !important;
+}
+html.ets-dark-theme .react-select__multi-value__label,
+html.ets-dark-theme .react-select__multi-value__remove {
+  color: #90caf9 !important;
+}
+html.ets-dark-theme .ant-picker-panel-container,
+html.ets-dark-theme .ant-picker-dropdown {
+  background-color: #242931 !important;
+  color: #e4e7ec !important;
+  border: 1px solid #353c47 !important;
+}
+html.ets-dark-theme .ant-picker-header,
+html.ets-dark-theme .ant-picker-header button,
+html.ets-dark-theme .ant-picker-content th,
+html.ets-dark-theme .ant-picker-cell-in-view,
+html.ets-dark-theme .ant-picker-time-panel-cell-inner {
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme .ant-picker-cell:hover .ant-picker-cell-inner,
+html.ets-dark-theme .ant-picker-time-panel-cell-inner:hover {
+  background-color: #343b46 !important;
+}
+html.ets-dark-theme .ant-picker-cell-selected .ant-picker-cell-inner {
+  background-color: #387c35 !important;
+  color: #ffffff !important;
+}
+
+/* Модальные окна (прозрачная подложка .modal сохраняет видимость сайта сзади!) */
+html.ets-dark-theme #modal_container,
+html.ets-dark-theme .modal,
+html.ets-dark-theme .modal-dialog,
+html.ets-dark-theme .ant-modal-wrap,
+html.ets-dark-theme #modal-waybill,
+html.ets-dark-theme #modal_container > .modal {
+  background-color: transparent !important;
+}
+html.ets-dark-theme .modal-backdrop,
+html.ets-dark-theme .ant-modal-mask {
+  background-color: rgba(10, 12, 16, 0.65) !important;
+}
+html.ets-dark-theme .modal-content,
+html.ets-dark-theme .ant-modal-content,
+html.ets-dark-theme [class*="ModalFormStyled"],
+html.ets-dark-theme [class*="ModalBodyStyled"],
+html.ets-dark-theme .modal-body,
+html.ets-dark-theme .ant-modal-body,
+html.ets-dark-theme #prompt .modal-content {
+  background-color: #1c1f24 !important;
+  color: #e4e7ec !important;
+  border-color: #353c47 !important;
+}
+html.ets-dark-theme .modal-header,
+html.ets-dark-theme .ant-modal-header,
+html.ets-dark-theme [class*="ModalHeaderStyled"] {
+  background-color: #14171b !important;
+  border-bottom: 1px solid #2b3038 !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme .modal-footer,
+html.ets-dark-theme .ant-modal-footer,
+html.ets-dark-theme [class*="ModalFooter"],
+html.ets-dark-theme #waybill-footer,
+html.ets-dark-theme #waybill-footer-buttons {
+  background-color: #16191e !important;
+  border-top: 1px solid #2b3038 !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme .nav-tabs {
+  border-bottom-color: #353c47 !important;
+}
+html.ets-dark-theme .nav-tabs > li > a {
+  background-color: #242931 !important;
+  border-color: #353c47 !important;
+  color: #aeb6c2 !important;
+}
+html.ets-dark-theme .nav-tabs > li > a:hover {
+  background-color: #2c323c !important;
+  color: #ffffff !important;
+}
+html.ets-dark-theme .nav-tabs > li.active > a {
+  background-color: #343b46 !important;
+  color: #ffffff !important;
+  border-color: #48505f #48505f #343b46 !important;
+}
+html.ets-dark-theme #loadingOverlay,
+html.ets-dark-theme #loadingOverlay > div {
+  background-color: rgba(20, 23, 27, 0.72) !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme #loadingOverlay span,
+html.ets-dark-theme #loadingOverlay p {
+  background-color: #242931 !important;
+  color: #e4e7ec !important;
+}
+
+/* Пагинация */
+html.ets-dark-theme .pagination > li > a,
+html.ets-dark-theme .pagination > li > span,
+html.ets-dark-theme .ant-pagination-item,
+html.ets-dark-theme .ant-pagination-prev button,
+html.ets-dark-theme .ant-pagination-next button {
+  background-color: #252a32 !important;
+  border-color: #3b424e !important;
+  color: #e4e7ec !important;
+}
+html.ets-dark-theme .ant-pagination-item-active,
+html.ets-dark-theme .pagination > .active > a {
+  background-color: #387c35 !important;
+  border-color: #449141 !important;
+  color: #ffffff !important;
+}
+
+/* Нативная тёмная тема самого расширения (#ets-auto-panel) */
+html.ets-dark-theme #ets-auto-panel {
+  background-color: #1c1f24;
+  color: #e4e7ec;
+  border-left-color: #323740;
+  box-shadow: -6px 0 28px rgba(0, 0, 0, 0.55);
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-header {
+  background-color: #14171b;
+  border-bottom: 1px solid #2b3038;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-ver-btn,
+html.ets-dark-theme #ets-auto-panel .ets-p-theme-btn {
+  background-color: #252a32;
+  border-color: #363d47;
+  color: #e4e7ec;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-ver-btn:hover,
+html.ets-dark-theme #ets-auto-panel .ets-p-ver-btn.active,
+html.ets-dark-theme #ets-auto-panel .ets-p-theme-btn:hover {
+  background-color: #323944;
+  border-color: #495261;
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-update-banner {
+  background-color: #1c2e1c;
+  border-bottom-color: #2f5430;
+  color: #a5d6a7;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-tabs-bar {
+  background-color: #171a1f;
+  border-bottom-color: #2b3038;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-seg {
+  background-color: #262b33;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-seg-btn {
+  color: #a0a8b4;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-seg-btn.active {
+  background-color: #343b46;
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-label {
+  color: #d6dbe3;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-count-badge {
+  background-color: #1e3148;
+  color: #90caf9;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-mini-btn {
+  background-color: #282d36;
+  border-color: #3b424e;
+  color: #dde2ea;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-mini-btn:hover {
+  background-color: #343b46;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-input,
+html.ets-dark-theme #ets-auto-panel .ets-p-textarea {
+  background-color: #252a32;
+  border-color: #3b424e;
+  color: #eceff4;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-input:focus,
+html.ets-dark-theme #ets-auto-panel .ets-p-textarea:focus {
+  border-color: #7ab839;
+}
+html.ets-dark-theme #ets-auto-panel select.ets-p-input {
+  background-color: #252a32;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23cfd6e0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat !important;
+  background-position: right 9px center !important;
+  background-size: 12px 12px !important;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-check-row {
+  color: #d6dbe3;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-info-card {
+  background-color: #242931;
+  border-color: #353c47;
+  color: #d6dbe3;
+}
+html.ets-dark-theme #ets-auto-panel #ets-upd-status {
+  color: #aeb6c2 !important;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-prog-track {
+  background-color: #2e343e;
+}
+html.ets-dark-theme #ets-auto-panel #ets-prog-label {
+  color: #d6dbe3 !important;
+}
+html.ets-dark-theme #ets-auto-panel .ets-pill-ok {
+  background-color: #1d3520;
+  color: #81c784;
+}
+html.ets-dark-theme #ets-auto-panel .ets-pill-warn {
+  background-color: #3a2e14;
+  color: #ffd54f;
+}
+html.ets-dark-theme #ets-auto-panel .ets-pill-err {
+  background-color: #3d1d1f;
+  color: #ef9a9a;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-link-btn {
+  color: #aeb6c2;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-link-btn:hover {
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-drybar {
+  background-color: #382612;
+  border-color: #8c5a1b;
+}
+html.ets-dark-theme #ets-auto-panel #ets-drybar-text {
+  color: #ffcc80 !important;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-log {
+  background-color: #121418;
+  border: 1px solid #2b3038;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-gray {
+  background-color: #2c323c;
+  color: #e4e7ec;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-gray:hover:not(:disabled) {
+  background-color: #39404d;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-dark {
+  background-color: #3a414d;
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-dark:hover:not(:disabled) {
+  background-color: #48505f;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-footer {
+  background-color: #16191e;
+  border-top-color: #2b3038;
+}

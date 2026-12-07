@@ -1,8 +1,16 @@
 #!/bin/bash
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
-HOST_SH="$DIR/updater/native_host.sh"
-chmod +x "$HOST_SH" "$DIR/updater/native_host.py"
+INSTALL_DIR="$HOME/Library/Application Support/ets-waybill-updater"
+mkdir -p "$INSTALL_DIR"
+
+cp "$DIR/updater/native_host.sh" "$INSTALL_DIR/native_host.sh"
+cp "$DIR/updater/native_host.py" "$INSTALL_DIR/native_host.py"
+printf "%s\n" "$DIR" > "$INSTALL_DIR/target_dir.txt"
+chmod +x "$INSTALL_DIR/native_host.sh" "$INSTALL_DIR/native_host.py" "$DIR/updater/native_host.sh" "$DIR/updater/native_host.py"
+xattr -cr "$INSTALL_DIR" 2>/dev/null || true
+
+HOST_SH="$INSTALL_DIR/native_host.sh"
 
 JSON_CONTENT=$(cat <<EOF
 {
@@ -25,9 +33,10 @@ TARGETS=(
 
 for T in "${TARGETS[@]}"; do
   mkdir -p "$T"
-  printf "%s
-" "$JSON_CONTENT" > "$T/com.ets.waybill_updater.json"
+  printf "%s\n" "$JSON_CONTENT" > "$T/com.ets.waybill_updater.json"
   echo "Registered: $T/com.ets.waybill_updater.json"
 done
 
+echo "Installed runner to: $INSTALL_DIR"
+echo "Target extension repo: $DIR"
 echo "Done! 1-click auto-updater is ready for Chrome, Edge and Yandex Browser on macOS."
