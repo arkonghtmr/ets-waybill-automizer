@@ -39,7 +39,7 @@ async function fetchRemoteManifest(repo, branch, path) {
   const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${manifestPath}?t=${Date.now()}`;
   const rawRes = await fetch(rawUrl, { cache: "no-store" });
   if (!rawRes.ok) {
-    throw new Error(`GitHub вернул HTTP ${rawRes.status} (проверьте репозиторий, ветку и что он публичный)`);
+    throw new Error(`Сервер обновлений вернул HTTP ${rawRes.status}`);
   }
   return await rawRes.json();
 }

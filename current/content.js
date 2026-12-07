@@ -7,15 +7,20 @@
   const STORAGE_KEY_GH = "ets_auto_gh_v1";
   const DATE_RE = /\b(\d{2}\.\d{2}\.\d{4})\b/;
   const MAX_VEHICLES = 100;
+  const DEFAULT_DELAY_MS = 1500;
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.0.0";
+      : "1.1.0";
 
   let isRunning = false;
   let stopRequested = false;
   let dryRunContinueResolver = null;
   let logLines = [];
+  let activeTab = "pl"; // "pl" | "tasks" | "settings"
+  let prevWorkTab = "pl";
+  let updateCheckedOnce = false;
+  let ghConfigCache = { repo: "arkonghtmr/ets-waybill-automizer", branch: "main", path: "current" };
 
   // ---------------------------------------------------------------------------
   // Утилиты DOM и React
@@ -266,17 +271,60 @@
   // Операции в журнале путевых листов ЕТС
   // ---------------------------------------------------------------------------
 
+  function findEtsFilterToggleButton() {
+    // 1. По id / title / aria-label / тексту (подходит для разных версий и тестового стенда)
+    const direct =
+      document.getElementById("toggleFilterBtn") ||
+      Array.from(document.querySelectorAll("button")).find((b) => {
+        if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
+        const meta = `${b.id || ""} ${b.title || ""} ${b.getAttribute("aria-label") || ""} ${b.textContent || ""}`;
+        return /filter|фильтр/i.test(meta);
+      });
+    if (direct) return direct;
+
+    // 2. По иконке воронки (glyphicon-filter / svg)
+    const byIcon = Array.from(document.querySelectorAll("button")).find((b) => {
+      if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
+      return Boolean(b.querySelector("[class*='filter' i], .glyphicon-filter"));
+    });
+    if (byIcon) return byIcon;
+
+    // 3. По расположению в тулбаре ЕТС: кнопка фильтра [▽] всегда стоит прямо слева от «+ Создать...»
+    const createBtn = Array.from(document.querySelectorAll("button")).find((b) => {
+      if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
+      return /^\+?\s*создать/i.test((b.textContent || "").trim());
+    });
+    if (createBtn) {
+      let prev = createBtn.previousElementSibling;
+      if (prev && prev.tagName === "BUTTON" && isVisible(prev)) return prev;
+      if (prev) {
+        const innerBtn = prev.querySelector("button");
+        if (innerBtn && isVisible(innerBtn)) return innerBtn;
+      }
+      const parentPrev = createBtn.parentElement && createBtn.parentElement.previousElementSibling;
+      if (parentPrev) {
+        const innerBtn = parentPrev.tagName === "BUTTON" ? parentPrev : parentPrev.querySelector("button");
+        if (innerBtn && isVisible(innerBtn)) return innerBtn;
+      }
+    }
+    return null;
+  }
+
   async function ensureFilterPanelOpen() {
     await waitUntilNotLoading();
-    if (findButtonByText(document, "Применить")) return;
-    const toggleBtn =
-      document.getElementById("toggleFilterBtn") ||
-      Array.from(document.querySelectorAll("button")).find(
-        (b) => isVisible(b) && /фильтр/i.test((b.title || "") + " " + (b.textContent || ""))
-      );
+    if (findButtonByText(document, "Применить") || findFilterContainerByLabel("Гаражный номер")) {
+      return;
+    }
+    const toggleBtn = findEtsFilterToggleButton();
     if (toggleBtn) {
       toggleBtn.click();
-      await waitFor(() => findButtonByText(document, "Применить"), 5000);
+      await waitFor(
+        () => findButtonByText(document, "Применить") || findFilterContainerByLabel("Гаражный номер"),
+        6000,
+        150
+      );
+      await waitUntilNotLoading();
+      await sleep(250);
     }
   }
 
@@ -735,148 +783,369 @@
   }
 
   // ---------------------------------------------------------------------------
-  // UI Панель расширения
+  // UI Боковая панель расширения (Сайдбар ЕТС + круглая кнопка над чатом)
   // ---------------------------------------------------------------------------
+
+  function syncLayoutGeometry() {
+    const panel = document.getElementById("ets-auto-panel");
+    const fabWrap = document.getElementById("ets-auto-fab-wrap");
+
+    // 1. Подгоняем высоту шапки сайдбара точно вровень с высотой шапки навигации ЕТС (панель всегда от top: 0 до bottom: 0, без скачков!)
+    if (panel) {
+      const headerEl = panel.querySelector(".ets-p-header");
+      if (headerEl) {
+        const etsLogo = Array.from(document.querySelectorAll("a, div, span")).find((el) => {
+          if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.top <= 4 && r.left <= 20 && r.height >= 38 && r.height <= 80 && (el.textContent || "").trim() === "ЕТС";
+        });
+        if (etsLogo) {
+          const h = Math.round(etsLogo.getBoundingClientRect().height);
+          headerEl.style.height = `${h}px`;
+        }
+      }
+    }
+
+    // 2. Выравниваем круглую кнопку строго по центру над синей кнопкой чата с небольшим зазором 8px
+    if (fabWrap && !document.documentElement.classList.contains("ets-sidebar-open")) {
+      const chatRoot = document.getElementById("chat21-container");
+      let chatRect = null;
+      if (chatRoot) {
+        // Сначала пробуем найти круглый элемент внутри чата (или сам iframe лаунчера)
+        const launcher = Array.from(
+          chatRoot.querySelectorAll("button, [role='button'], iframe, div")
+        ).filter((el) => {
+          if (!isVisible(el)) return false;
+          const r = el.getBoundingClientRect();
+          return (
+            r.width >= 48 &&
+            r.width <= 84 &&
+            r.height >= 48 &&
+            r.height <= 84 &&
+            Math.abs(r.width - r.height) <= 10 &&
+            r.right > window.innerWidth - 90 &&
+            r.bottom > window.innerHeight - 130
+          );
+        });
+        if (launcher.length > 0) {
+          // Берём самый компактный элемент (именно саму круглую кнопку, а не внешнюю обёртку с отступами)
+          launcher.sort((a, b) => a.getBoundingClientRect().width - b.getBoundingClientRect().width);
+          chatRect = launcher[0].getBoundingClientRect();
+        }
+      }
+
+      if (chatRect) {
+        const fabSize = 58;
+        const gap = 8;
+        const rightPx = Math.max(2, Math.round(window.innerWidth - chatRect.right + (chatRect.width - fabSize) / 2));
+        const bottomPx = Math.round(window.innerHeight - chatRect.top + gap);
+        fabWrap.style.right = `${rightPx}px`;
+        fabWrap.style.bottom = `${bottomPx}px`;
+      }
+    }
+  }
+
+  function applyPageShrink(open) {
+    document.documentElement.classList.toggle("ets-sidebar-open", open);
+    const rootCandidates = [
+      document.getElementById("container"),
+      document.getElementById("root"),
+      document.getElementById("app"),
+    ].filter(Boolean);
+
+    for (const el of rootCandidates) {
+      if (open) {
+        el.style.width = "calc(100vw - 376px)";
+        el.style.maxWidth = "calc(100vw - 376px)";
+      } else {
+        el.style.width = "";
+        el.style.maxWidth = "";
+      }
+    }
+  }
+
+  function setPanelOpen(open) {
+    const panel = document.getElementById("ets-auto-panel");
+    const fabWrap = document.getElementById("ets-auto-fab-wrap");
+    if (!panel || !fabWrap) return;
+    // Сначала сжимаем страницу и сразу открываем панель на всю высоту (top: 0..bottom: 0) — ноль рывков!
+    applyPageShrink(open);
+    syncLayoutGeometry();
+    panel.classList.toggle("open", open);
+    fabWrap.classList.toggle("hidden", open);
+    if (open && !updateCheckedOnce) {
+      updateCheckedOnce = true;
+      checkForUpdates(true);
+    }
+  }
+
+  function updateGarageCounterUI() {
+    const garagesEl = document.getElementById("ets-garages");
+    const badge = document.getElementById("ets-garage-count");
+    const tasksHintCount = document.getElementById("ets-tasks-count");
+    if (!garagesEl || !badge) return;
+    const count = parseGarages(garagesEl.value).length;
+    badge.textContent = `${count}/${MAX_VEHICLES}`;
+    if (tasksHintCount) tasksHintCount.textContent = String(Math.min(count, MAX_VEHICLES));
+  }
+
+  function updateMainActionButton() {
+    const btn = document.getElementById("ets-main-action-btn");
+    const dryCheck = document.getElementById("ets-dry-check");
+    if (!btn) return;
+
+    if (activeTab === "settings") {
+      btn.className = "ets-p-btn ets-p-btn-gray";
+      btn.style.flex = "1";
+      btn.textContent = "← Вернуться к работе";
+      return;
+    }
+
+    if (isRunning) {
+      btn.className = "ets-p-btn ets-p-btn-red";
+      btn.style.flex = "1";
+      btn.textContent = "■ Остановить";
+      return;
+    }
+
+    if (activeTab === "tasks") {
+      btn.className = "ets-p-btn ets-p-btn-dark";
+      btn.style.flex = "1";
+      btn.textContent = "Отфильтровать просроченные";
+    } else {
+      const isDry = dryCheck && dryCheck.checked;
+      btn.className = isDry ? "ets-p-btn ets-p-btn-dark" : "ets-p-btn ets-p-btn-green";
+      btn.style.flex = "1";
+      btn.textContent = isDry ? "Запустить тест ПЛ (без сохр.)" : "Заполнить и сохранить ПЛ";
+    }
+  }
+
+  function switchTab(tab) {
+    if (tab === "pl" || tab === "tasks") {
+      prevWorkTab = tab;
+    }
+    activeTab = tab;
+
+    const segPl = document.getElementById("ets-seg-pl");
+    const segTasks = document.getElementById("ets-seg-tasks");
+    const verBtn = document.getElementById("ets-ver-btn");
+    const workCommon = document.getElementById("ets-work-common");
+    const secPl = document.getElementById("ets-sec-pl");
+    const secTasks = document.getElementById("ets-sec-tasks");
+    const secSettings = document.getElementById("ets-sec-settings");
+    const progressWrap = document.getElementById("ets-progress-wrap");
+
+    if (segPl) segPl.classList.toggle("active", tab === "pl");
+    if (segTasks) segTasks.classList.toggle("active", tab === "tasks");
+    if (verBtn) verBtn.classList.toggle("active", tab === "settings");
+
+    const isSettings = tab === "settings";
+    if (workCommon) workCommon.classList.toggle("ets-p-section-hidden", isSettings);
+    if (secPl) secPl.classList.toggle("ets-p-section-hidden", tab !== "pl");
+    if (secTasks) secTasks.classList.toggle("ets-p-section-hidden", tab !== "tasks");
+    if (secSettings) secSettings.classList.toggle("ets-p-section-hidden", !isSettings);
+    if (progressWrap) progressWrap.classList.toggle("ets-p-section-hidden", isSettings);
+
+    updateMainActionButton();
+  }
+
+  function updateProgressUI(done, total, okCount, skipCount, errCount) {
+    const box = document.getElementById("ets-prog-box");
+    const fill = document.getElementById("ets-prog-fill");
+    const pctEl = document.getElementById("ets-prog-pct");
+    const labelEl = document.getElementById("ets-prog-label");
+    const cOk = document.getElementById("ets-cnt-ok");
+    const cSkip = document.getElementById("ets-cnt-skip");
+    const cErr = document.getElementById("ets-cnt-err");
+    const pillsRow = document.getElementById("ets-counters-row");
+
+    if (box) box.style.display = total > 0 ? "block" : "none";
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    if (fill) fill.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (labelEl) labelEl.textContent = `${done} / ${total}`;
+    if (cOk) cOk.textContent = `✓ ${okCount}`;
+    if (cSkip) cSkip.textContent = `⏭ ${skipCount}`;
+    if (cErr) cErr.textContent = `✕ ${errCount}`;
+  }
 
   function createPanelUI() {
     if (document.getElementById("ets-auto-panel")) return;
 
-    const fab = document.createElement("button");
-    fab.id = "ets-auto-fab";
-    fab.type = "button";
-    fab.textContent = "Авто ПЛ";
-    fab.title = "Открыть панель автозаполнения дежурных путевых листов";
-    document.body.appendChild(fab);
+    // Круглая кнопка над чатом (Вариант A: 56x56, фирменный зелёный ЕТС #7ab839)
+    const fabWrap = document.createElement("div");
+    fabWrap.id = "ets-auto-fab-wrap";
+    fabWrap.innerHTML = `
+      <div id="ets-auto-fab-tip">Автозаполнение ПЛ · v${CURRENT_VERSION}</div>
+      <button id="ets-auto-fab" type="button" aria-label="Открыть панель Автозаполнение ПЛ">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <path d="M13 11l-3 5h4l-2 4" stroke-width="2.1"></path>
+        </svg>
+        <span id="ets-fab-dot"></span>
+      </button>
+    `;
+    document.body.appendChild(fabWrap);
 
+    // Боковая панель (Сайдбар ЕТС, Вариант 2)
     const panel = document.createElement("div");
     panel.id = "ets-auto-panel";
     panel.innerHTML = `
-      <div class="ets-p-header" id="ets-drag-handle">
+      <div class="ets-p-header">
         <div class="ets-p-title">
           <span class="ets-p-badge">ЕТС</span>
-          <span>Дежурные ПЛ и Задания v${CURRENT_VERSION}</span>
+          <span>Автозаполнение ПЛ</span>
         </div>
         <div class="ets-p-header-actions">
-          <button class="ets-p-icon-btn" id="ets-reload-header-btn" type="button" title="Перезагрузить расширение и страницу (после update.bat)">↻</button>
-          <button class="ets-p-close" id="ets-close-btn" type="button" title="Свернуть">×</button>
+          <button class="ets-p-ver-btn" id="ets-ver-btn" type="button" title="Обновление и настройки">
+            <span>v${CURRENT_VERSION}</span>
+            <span class="ets-ver-dot" id="ets-ver-dot"></span>
+          </button>
         </div>
       </div>
+
+      <div class="ets-p-update-banner" id="ets-update-banner">
+        <span id="ets-update-text" style="font-weight:700;"></span>
+        <button class="ets-p-btn ets-p-btn-green" id="ets-update-reload-btn" type="button" style="padding:4px 10px; font-size:12px;">
+          Обновить
+        </button>
+      </div>
+
+      <div class="ets-p-tabs-bar">
+        <div class="ets-p-seg">
+          <button class="ets-p-seg-btn active" id="ets-seg-pl" type="button">Путевые листы</button>
+          <button class="ets-p-seg-btn" id="ets-seg-tasks" type="button">Задания</button>
+        </div>
+      </div>
+
       <div class="ets-p-body">
-        <div class="ets-p-row" style="justify-content: space-between;">
-          <span class="ets-p-label">Гаражные номера (по одному в строке):</span>
-          <label class="ets-p-btn ets-p-btn-gray" style="padding:4px 8px; font-size:11.5px;">
-            Загрузить .txt
-            <input type="file" id="ets-file-input" accept=".txt,text/plain" style="display:none;" />
+        <!-- Общий блок гаражных номеров (для ПЛ и Заданий) -->
+        <div id="ets-work-common" class="ets-p-field">
+          <div class="ets-p-row" style="justify-content: space-between; flex-wrap: nowrap;">
+            <div class="ets-p-row" style="gap:6px; flex-wrap: nowrap; min-width: 0;">
+              <span class="ets-p-label">Гаражные номера</span>
+              <span class="ets-p-count-badge" id="ets-garage-count">0/${MAX_VEHICLES}</span>
+            </div>
+            <div class="ets-p-row" style="gap:5px; flex-wrap: nowrap; flex-shrink: 0;">
+              <label class="ets-p-mini-btn" title="Загрузить список из .txt">
+                Загрузить .txt
+                <input type="file" id="ets-file-input" accept=".txt,text/plain" style="display:none;" />
+              </label>
+              <button class="ets-p-mini-btn" id="ets-btn-download" type="button" title="Сохранить чистый garages.txt">
+                Скачать
+              </button>
+            </div>
+          </div>
+          <textarea class="ets-p-textarea" id="ets-garages" placeholder="6244&#10;6245&#10;12284&#10;13447"></textarea>
+        </div>
+
+        <!-- Вкладка: Путевые листы (поля дат и времени оставлены как прежде) -->
+        <div id="ets-sec-pl" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="ets-p-field">
+            <label class="ets-p-label">Выезд факт. (дата и время):</label>
+            <div class="ets-p-row">
+              <select class="ets-p-input" id="ets-dep-mode" style="flex:1.4;">
+                <option value="same">День открытия</option>
+                <option value="next">След. день (+1)</option>
+                <option value="prev">Пред. день (-1)</option>
+                <option value="custom">Своя дата</option>
+              </select>
+              <input class="ets-p-input" id="ets-dep-date" type="date" style="flex:1.2; display:none;" />
+              <input class="ets-p-input" id="ets-dep-time" value="08:00" style="width:68px; flex:none;" placeholder="08:00" />
+            </div>
+          </div>
+
+          <div class="ets-p-field">
+            <label class="ets-p-label">Возврат факт. (дата и время):</label>
+            <div class="ets-p-row">
+              <select class="ets-p-input" id="ets-ret-mode" style="flex:1.4;">
+                <option value="same">День открытия</option>
+                <option value="next">След. день (+1)</option>
+                <option value="prev">Пред. день (-1)</option>
+                <option value="custom">Своя дата</option>
+              </select>
+              <input class="ets-p-input" id="ets-ret-date" type="date" style="flex:1.2; display:none;" />
+              <input class="ets-p-input" id="ets-ret-time" value="21:00" style="width:68px; flex:none;" placeholder="21:00" />
+            </div>
+          </div>
+
+          <label class="ets-p-check-row">
+            <input type="checkbox" id="ets-dry-check" />
+            <span>Тестовый режим (без нажатия «Сохранить»)</span>
           </label>
         </div>
-        <textarea class="ets-p-textarea" id="ets-garages" placeholder="6244&#10;6245&#10;12284&#10;13447"></textarea>
 
-        <div class="ets-p-field">
-          <label class="ets-p-label">Выезд факт. (дата и время):</label>
-          <div class="ets-p-row">
-            <select class="ets-p-input" id="ets-dep-mode" style="flex:1.4;">
-              <option value="same">День открытия</option>
-              <option value="next">След. день (+1)</option>
-              <option value="prev">Пред. день (-1)</option>
-              <option value="custom">Своя дата</option>
-            </select>
-            <input class="ets-p-input" id="ets-dep-date" type="date" style="flex:1.2; display:none;" />
-            <input class="ets-p-input" id="ets-dep-time" value="08:00" style="width:72px; flex:none;" placeholder="08:00" />
+        <!-- Вкладка: Задания -->
+        <div id="ets-sec-tasks" class="ets-p-section-hidden">
+          <div class="ets-p-info-card">
+            На вкладке <b>«Задания → Журнал заданий»</b> выставит статус <b>«Просрочено»</b>,
+            добавит все номера из списка (<b id="ets-tasks-count">0</b> авто) в фильтр «Гаражный номер»
+            и нажмёт <b>«Применить»</b>. Отмечать галочки и «Выполнено» нужно вручную.
           </div>
         </div>
 
-        <div class="ets-p-field">
-          <label class="ets-p-label">Возврат факт. (дата и время):</label>
-          <div class="ets-p-row">
-            <select class="ets-p-input" id="ets-ret-mode" style="flex:1.4;">
-              <option value="same">День открытия</option>
-              <option value="next">След. день (+1)</option>
-              <option value="prev">Пред. день (-1)</option>
-              <option value="custom">Своя дата</option>
-            </select>
-            <input class="ets-p-input" id="ets-ret-date" type="date" style="flex:1.2; display:none;" />
-            <input class="ets-p-input" id="ets-ret-time" value="21:00" style="width:72px; flex:none;" placeholder="21:00" />
-          </div>
-        </div>
-
-        <div class="ets-p-row" style="justify-content: space-between;">
-          <label class="ets-p-label" for="ets-delay" style="margin:0;">Пауза между ПЛ (сек):</label>
-          <input class="ets-p-input" id="ets-delay" type="number" step="0.5" min="0" value="1.5" style="width:84px;" />
-        </div>
-
-        <div class="ets-p-row">
-          <button class="ets-p-btn ets-p-btn-blue" id="ets-btn-dry" type="button" style="flex:1;">
-            Тест ПЛ (без сохр.)
-          </button>
-          <button class="ets-p-btn ets-p-btn-green" id="ets-btn-run" type="button" style="flex:1;">
-            Заполнить ПЛ
-          </button>
-        </div>
-
-        <div class="ets-p-row">
-          <button class="ets-p-btn ets-p-btn-purple" id="ets-btn-tasks" type="button" style="flex:1;">
-            Задания (фильтр: Просрочено)
-          </button>
-        </div>
-
-        <div class="ets-p-row">
-          <button class="ets-p-btn ets-p-btn-red" id="ets-btn-stop" type="button" disabled style="flex:1;">
-            Стоп
-          </button>
-          <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-download" type="button" style="flex:1;">
-            Скачать garages.txt
-          </button>
-        </div>
-
-        <div class="ets-p-drybar" id="ets-drybar">
-          <div id="ets-drybar-text" style="font-size:12px; font-weight:600; color:#bf360c;"></div>
-          <button class="ets-p-btn ets-p-btn-amber" id="ets-btn-continue" type="button">
-            Продолжить (закрыть окно без сохранения)
-          </button>
-        </div>
-
-        <div class="ets-p-status" id="ets-status">Готов к работе. Откройте «Журнал путевых листов» или «Журнал заданий».</div>
-        <div class="ets-p-log" id="ets-log"></div>
-
-        <div class="ets-p-update-box">
-          <div class="ets-p-row">
-            <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-check-update" type="button" style="flex:1; padding:5px 8px; font-size:11.5px;">
-              Проверить обновления (GitHub)
-            </button>
-            <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-reload-ext" type="button" style="padding:5px 8px; font-size:11.5px;" title="Перезагрузить расширение без входа в chrome://extensions">
-              ↻ Перезагрузить
-            </button>
-            <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-gh-cfg" type="button" style="padding:5px 7px; font-size:11.5px;" title="Настроить GitHub-репозиторий">
-              ⚙
-            </button>
-          </div>
-          <div id="ets-gh-cfg-wrap" style="display:none; flex-direction:column; gap:5px;">
-            <input class="ets-p-input" id="ets-gh-repo" placeholder="GitHub: логин/репозиторий" style="height:26px; font-size:12px;" />
-            <div class="ets-p-row">
-              <input class="ets-p-input" id="ets-gh-branch" placeholder="Ветка (main)" value="main" style="height:26px; font-size:12px; flex:1;" />
-              <input class="ets-p-input" id="ets-gh-path" placeholder="Папка (current)" value="current" style="height:26px; font-size:12px; flex:1;" />
+        <!-- Вкладка: Обновление (открывается по клику на версию) -->
+        <div id="ets-sec-settings" class="ets-p-section-hidden" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="ets-p-info-card" style="display:flex; flex-direction:column; gap:8px;">
+            <div class="ets-p-row" style="justify-content: space-between;">
+              <span class="ets-p-label">Обновление</span>
+              <span style="font-size:12px; font-weight:700; color:#387c35;">v${CURRENT_VERSION}</span>
             </div>
-          </div>
-          <div class="ets-p-update-banner" id="ets-update-banner">
-            <div id="ets-update-text" style="font-weight:700;"></div>
-            <div style="font-size:11px; color:#2e7d32;">
-              1) Запустите <b>update.bat</b> (или скачайте ZIP) → 2) Нажмите «Перезагрузить».
-            </div>
+            <div id="ets-upd-status" style="font-size:12px; color:#555;">Нажмите «Проверить обновления».</div>
             <div class="ets-p-row">
-              <a class="ets-p-btn ets-p-btn-gray" id="ets-update-zip-link" href="#" target="_blank" rel="noopener" style="flex:1; text-decoration:none; padding:5px 8px; font-size:11.5px;">
-                Скачать ZIP
-              </a>
-              <button class="ets-p-btn ets-p-btn-green" id="ets-update-reload-btn" type="button" style="flex:1; padding:5px 8px; font-size:11.5px;">
-                ↻ Перезагрузить
+              <button class="ets-p-btn ets-p-btn-dark" id="ets-btn-check-update" type="button" style="flex:1; padding:6px 8px; font-size:12px;">
+                Проверить обновления
+              </button>
+              <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-reload-ext" type="button" style="padding:6px 10px; font-size:12px;" title="Перезапустить расширение">
+                ↻ Перезапуск
               </button>
             </div>
           </div>
         </div>
 
-        <div class="ets-p-note">
-          В ПЛ нажимает только <b>«Сохранить»</b> (без закрытия). В «Заданиях» только вбивает
-          гаражные номера + статус <b>«Просрочено»</b> и жмёт «Применить».
+        <!-- Пауза для тестового режима -->
+        <div class="ets-p-drybar" id="ets-drybar">
+          <div id="ets-drybar-text" style="font-size:12px; font-weight:600; color:#bf360c;"></div>
+          <button class="ets-p-btn ets-p-btn-amber" id="ets-btn-continue" type="button" style="padding:6px 10px; font-size:12px;">
+            Продолжить (закрыть окно без сохранения)
+          </button>
         </div>
+
+        <!-- Прогресс, статус и сворачиваемый журнал -->
+        <div id="ets-progress-wrap" class="ets-p-progress-wrap">
+          <div id="ets-prog-box" style="display:none;">
+            <div class="ets-p-row" style="justify-content: space-between; font-size:11.5px; margin-bottom:4px;">
+              <span id="ets-prog-label" style="font-weight:600; color:#333;">0 / 0</span>
+              <span id="ets-prog-pct" style="font-weight:700; color:#387c35;">0%</span>
+            </div>
+            <div class="ets-p-prog-track"><div class="ets-p-prog-fill" id="ets-prog-fill"></div></div>
+          </div>
+
+          <div class="ets-p-counters" id="ets-counters-row">
+            <div class="ets-p-pills">
+              <span class="ets-pill ets-pill-ok" id="ets-cnt-ok" title="Успешно">✓ 0</span>
+              <span class="ets-pill ets-pill-warn" id="ets-cnt-skip" title="Пропущено">⏭ 0</span>
+              <span class="ets-pill ets-pill-err" id="ets-cnt-err" title="Ошибки">✕ 0</span>
+            </div>
+            <button class="ets-p-link-btn" id="ets-toggle-log-btn" type="button">Показать журнал</button>
+          </div>
+
+          <div class="ets-p-log" id="ets-log"></div>
+        </div>
+      </div>
+
+      <!-- Закреплённый футер сайдбара (кнопка закрытия × внизу справа — прямо рядом с кнопкой открытия) -->
+      <div class="ets-p-footer" id="ets-p-footer">
+        <button class="ets-p-btn ets-p-btn-green" id="ets-main-action-btn" type="button" style="flex:1;">
+          Заполнить и сохранить ПЛ
+        </button>
+        <button class="ets-p-btn ets-p-btn-gray" id="ets-footer-close-btn" type="button" title="Закрыть панель" aria-label="Закрыть панель" style="width:38px; padding:0; flex:none;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
     `;
     document.body.appendChild(panel);
@@ -889,7 +1158,7 @@
     const retModeEl = document.getElementById("ets-ret-mode");
     const retDateEl = document.getElementById("ets-ret-date");
     const retEl = document.getElementById("ets-ret-time");
-    const delayEl = document.getElementById("ets-delay");
+    const dryCheckEl = document.getElementById("ets-dry-check");
 
     const syncCustomDateVisibility = () => {
       const depCustom = depModeEl.value === "custom";
@@ -911,12 +1180,13 @@
       if (savedOpts.returnDateMode) retModeEl.value = savedOpts.returnDateMode;
       if (savedOpts.returnCustomDate) retDateEl.value = savedOpts.returnCustomDate;
       if (savedOpts.returnTime) retEl.value = savedOpts.returnTime;
-      if (savedOpts.delaySec !== undefined) delayEl.value = String(savedOpts.delaySec);
     } catch (_) {}
     syncCustomDateVisibility();
+    updateGarageCounterUI();
 
     const saveInputs = () => {
       syncCustomDateVisibility();
+      updateGarageCounterUI();
       try {
         localStorage.setItem(STORAGE_KEY_GARAGES, garagesEl.value);
         localStorage.setItem(
@@ -928,7 +1198,6 @@
             returnDateMode: retModeEl.value || "same",
             returnCustomDate: retDateEl.value || "",
             returnTime: retEl.value.trim() || "21:00",
-            delaySec: parseFloat(delayEl.value) || 0,
           })
         );
       } catch (_) {}
@@ -940,7 +1209,20 @@
     retModeEl.addEventListener("change", saveInputs);
     retDateEl.addEventListener("change", saveInputs);
     retEl.addEventListener("input", saveInputs);
-    delayEl.addEventListener("input", saveInputs);
+    dryCheckEl.addEventListener("change", updateMainActionButton);
+
+    // Загрузка конфигурации обновлений из github.json
+    (async () => {
+      try {
+        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL) {
+          const resp = await fetch(chrome.runtime.getURL("github.json"));
+          if (resp.ok) {
+            const parsed = await resp.json();
+            ghConfigCache = { ...ghConfigCache, ...parsed };
+          }
+        }
+      } catch (_) {}
+    })();
 
     // Загрузка .txt (поддержка UTF-8 и Windows-1251)
     document.getElementById("ets-file-input").addEventListener("change", async (e) => {
@@ -955,54 +1237,55 @@
       }
       garagesEl.value = text.replace(/^\uFEFF/, "").trim();
       saveInputs();
-      appendLog(`Загружен файл ${file.name}`, "info");
+      const cnt = parseGarages(garagesEl.value).length;
+      setStatus(`Загружен файл ${file.name} (${cnt} авто).`);
+      appendLog(`Загружен файл ${file.name} (${cnt} авто)`, "info");
       e.target.value = "";
     });
 
-    // Открытие/закрытие панели
-    const toggle = () => panel.classList.toggle("open");
-    fab.addEventListener("click", toggle);
-    document.getElementById("ets-close-btn").addEventListener("click", () => {
-      panel.classList.remove("open");
+    // Открытие/закрытие боковой панели
+    document.getElementById("ets-auto-fab").addEventListener("click", () => setPanelOpen(true));
+    document.getElementById("ets-footer-close-btn").addEventListener("click", () => setPanelOpen(false));
+
+    // Переключение вкладок
+    document.getElementById("ets-seg-pl").addEventListener("click", () => switchTab("pl"));
+    document.getElementById("ets-seg-tasks").addEventListener("click", () => switchTab("tasks"));
+    document.getElementById("ets-ver-btn").addEventListener("click", () => {
+      switchTab(activeTab === "settings" ? prevWorkTab : "settings");
     });
 
-    // Перетаскивание панели за шапку
-    const handle = document.getElementById("ets-drag-handle");
-    let dragging = false;
-    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
-    handle.addEventListener("mousedown", (e) => {
-      if (e.target.id === "ets-close-btn" || e.target.id === "ets-reload-header-btn") return;
-      dragging = true;
-      const rect = panel.getBoundingClientRect();
-      startX = e.clientX;
-      startY = e.clientY;
-      origLeft = rect.left;
-      origTop = rect.top;
-      panel.style.right = "auto";
-      panel.style.left = `${origLeft}px`;
-      panel.style.top = `${origTop}px`;
-    });
-    window.addEventListener("mousemove", (e) => {
-      if (!dragging) return;
-      panel.style.left = `${Math.max(0, origLeft + (e.clientX - startX))}px`;
-      panel.style.top = `${Math.max(0, origTop + (e.clientY - startY))}px`;
-    });
-    window.addEventListener("mouseup", () => {
-      dragging = false;
-    });
+    // Сворачивание/разворачивание журнала
+    const toggleLog = () => {
+      const logEl = document.getElementById("ets-log");
+      if (!logEl) return;
+      const isOpen = logEl.classList.toggle("open");
+      const b1 = document.getElementById("ets-toggle-log-btn");
+      if (b1) b1.textContent = isOpen ? "Скрыть журнал" : "Показать журнал";
+    };
+    document.getElementById("ets-toggle-log-btn").addEventListener("click", toggleLog);
 
-    // Кнопки управления
-    document.getElementById("ets-btn-dry").addEventListener("click", () => runBatch(true));
-    document.getElementById("ets-btn-run").addEventListener("click", () => runBatch(false));
-    document.getElementById("ets-btn-tasks").addEventListener("click", () => runTasksFilter());
-    document.getElementById("ets-btn-stop").addEventListener("click", () => {
-      stopRequested = true;
-      setStatus("Остановка...");
-      if (dryRunContinueResolver) {
-        dryRunContinueResolver();
-        dryRunContinueResolver = null;
+    // Главная кнопка в футере: запуск, остановка или возврат из настроек
+    document.getElementById("ets-main-action-btn").addEventListener("click", () => {
+      if (activeTab === "settings") {
+        switchTab(prevWorkTab);
+        return;
+      }
+      if (isRunning) {
+        stopRequested = true;
+        setStatus("Остановка...");
+        if (dryRunContinueResolver) {
+          dryRunContinueResolver();
+          dryRunContinueResolver = null;
+        }
+        return;
+      }
+      if (activeTab === "tasks") {
+        runTasksFilter();
+      } else {
+        runBatch(Boolean(dryCheckEl.checked));
       }
     });
+
     document.getElementById("ets-btn-continue").addEventListener("click", () => {
       if (dryRunContinueResolver) {
         dryRunContinueResolver();
@@ -1010,66 +1293,28 @@
       }
     });
     document.getElementById("ets-btn-download").addEventListener("click", downloadGarages);
-
-    // GitHub-обновления и перезагрузка расширения прямо из панели
-    const ghRepoEl = document.getElementById("ets-gh-repo");
-    const ghBranchEl = document.getElementById("ets-gh-branch");
-    const ghPathEl = document.getElementById("ets-gh-path");
-    const ghCfgWrap = document.getElementById("ets-gh-cfg-wrap");
-
-    const loadGhConfig = async () => {
-      let defaults = { repo: "", branch: "main", path: "current" };
-      try {
-        if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getURL) {
-          const resp = await fetch(chrome.runtime.getURL("github.json"));
-          if (resp.ok) defaults = { ...defaults, ...(await resp.json()) };
-        }
-      } catch (_) {}
-      try {
-        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_GH) || "{}");
-        ghRepoEl.value = saved.repo || defaults.repo || "";
-        ghBranchEl.value = saved.branch || defaults.branch || "main";
-        ghPathEl.value = saved.path !== undefined ? saved.path : (defaults.path ?? "current");
-      } catch (_) {
-        ghRepoEl.value = defaults.repo || "";
-        ghBranchEl.value = defaults.branch || "main";
-        ghPathEl.value = defaults.path ?? "current";
-      }
-    };
-    loadGhConfig();
-
-    const saveGhConfig = () => {
-      try {
-        localStorage.setItem(
-          STORAGE_KEY_GH,
-          JSON.stringify({
-            repo: ghRepoEl.value.trim(),
-            branch: ghBranchEl.value.trim() || "main",
-            path: ghPathEl.value.trim(),
-          })
-        );
-      } catch (_) {}
-    };
-    ghRepoEl.addEventListener("input", saveGhConfig);
-    ghBranchEl.addEventListener("input", saveGhConfig);
-    ghPathEl.addEventListener("input", saveGhConfig);
-
-    document.getElementById("ets-btn-gh-cfg").addEventListener("click", () => {
-      ghCfgWrap.style.display = ghCfgWrap.style.display === "none" ? "flex" : "none";
-    });
-    document.getElementById("ets-btn-check-update").addEventListener("click", checkForGithubUpdate);
+    document.getElementById("ets-btn-check-update").addEventListener("click", () => checkForUpdates(false));
     document.getElementById("ets-btn-reload-ext").addEventListener("click", reloadExtensionAndPage);
-    document.getElementById("ets-reload-header-btn").addEventListener("click", reloadExtensionAndPage);
     document.getElementById("ets-update-reload-btn").addEventListener("click", reloadExtensionAndPage);
+
+    // Автовыравнивание относительно шапки ЕТС, футера и виджета чата (чат может догрузиться позже)
+    syncLayoutGeometry();
+    window.addEventListener("resize", syncLayoutGeometry);
+    let alignAttempts = 0;
+    const alignTimer = setInterval(() => {
+      syncLayoutGeometry();
+      alignAttempts++;
+      if (alignAttempts >= 12) clearInterval(alignTimer);
+    }, 500);
   }
 
   function reloadExtensionAndPage() {
-    setStatus("Перезагрузка расширения и обновление вкладки...");
-    appendLog("Перезагружаем расширение (chrome.runtime.reload) и обновляем страницу...", "info");
+    setStatus("Перезапуск расширения...");
+    const updStatus = document.getElementById("ets-upd-status");
+    if (updStatus) updStatus.textContent = "Перезапуск расширения...";
     if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
       try {
         chrome.runtime.sendMessage({ type: "ETS_RELOAD_EXTENSION" }, () => {
-          // Игнорируем lastError, т.к. воркер сразу перезагружается
           void chrome.runtime.lastError;
         });
       } catch (_) {}
@@ -1079,62 +1324,75 @@
     }, 750);
   }
 
-  async function checkForGithubUpdate() {
-    const repo = (document.getElementById("ets-gh-repo").value || "").trim();
-    const branch = (document.getElementById("ets-gh-branch").value || "main").trim() || "main";
-    const path = (document.getElementById("ets-gh-path").value || "").trim();
-    const ghCfgWrap = document.getElementById("ets-gh-cfg-wrap");
+  function setUpdateIndicators(hasUpdate, remoteVersion) {
     const banner = document.getElementById("ets-update-banner");
-
-    if (!repo) {
-      ghCfgWrap.style.display = "flex";
-      setStatus("Укажите GitHub-репозиторий (например: user/ets-waybill-automation) и нажмите снова.");
-      document.getElementById("ets-gh-repo").focus();
-      return;
+    const txt = document.getElementById("ets-update-text");
+    const fabDot = document.getElementById("ets-fab-dot");
+    const verDot = document.getElementById("ets-ver-dot");
+    if (banner && txt) {
+      if (hasUpdate) {
+        txt.textContent = `Доступно обновление v${remoteVersion}`;
+        banner.classList.add("visible");
+      } else {
+        banner.classList.remove("visible");
+      }
     }
+    if (fabDot) fabDot.classList.toggle("visible", hasUpdate);
+    if (verDot) verDot.classList.toggle("visible", hasUpdate);
+  }
 
+  async function checkForUpdates(silent = false) {
+    const updStatus = document.getElementById("ets-upd-status");
     if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
-      setStatus("Проверка обновлений доступна только в установленном расширении.");
+      if (!silent && updStatus) updStatus.textContent = "Доступно только в установленном расширении.";
       return;
     }
 
-    setStatus("Проверка обновлений на GitHub...");
-    banner.classList.remove("visible");
+    if (!silent && updStatus) updStatus.textContent = "Проверка обновлений...";
 
     chrome.runtime.sendMessage(
-      { type: "ETS_CHECK_UPDATE", repo, branch, path },
+      {
+        type: "ETS_CHECK_UPDATE",
+        repo: ghConfigCache.repo,
+        branch: ghConfigCache.branch,
+        path: ghConfigCache.path,
+      },
       (resp) => {
         if (chrome.runtime.lastError || !resp) {
-          const msg = chrome.runtime.lastError ? chrome.runtime.lastError.message : "нет ответа";
-          setStatus(`Ошибка проверки обновлений: ${msg}`);
-          appendLog(`[ОШИБКА] Обновление: ${msg}`, "err");
+          if (!silent && updStatus) updStatus.textContent = "Не удалось проверить обновления.";
           return;
         }
         if (!resp.ok) {
-          setStatus(`Ошибка GitHub: ${resp.error}`);
-          appendLog(`[ОШИБКА] GitHub: ${resp.error}`, "err");
-          ghCfgWrap.style.display = "flex";
+          if (!silent && updStatus) updStatus.textContent = `Ошибка проверки: ${resp.error}`;
           return;
         }
 
         if (resp.hasUpdate) {
-          document.getElementById("ets-update-text").textContent =
-            `Доступна новая версия v${resp.remoteVersion} (у вас v${resp.localVersion})`;
-          document.getElementById("ets-update-zip-link").href = resp.zipUrl;
-          banner.classList.add("visible");
-          setStatus(`Найдена новая версия v${resp.remoteVersion}! Запустите update.bat и нажмите «Перезагрузить».`);
-          appendLog(`[ОБНОВЛЕНИЕ] Доступна v${resp.remoteVersion} (текущая v${resp.localVersion})`, "ok");
+          setUpdateIndicators(true, resp.remoteVersion);
+          if (updStatus) {
+            updStatus.textContent = `Доступно обновление v${resp.remoteVersion} (у вас v${resp.localVersion}).`;
+          }
         } else {
-          setStatus(`У вас актуальная версия (v${resp.localVersion}). Обновлений на GitHub нет.`);
-          appendLog(`[OK] Установлена актуальная версия v${resp.localVersion} (на GitHub: v${resp.remoteVersion})`, "ok");
+          setUpdateIndicators(false, "");
+          if (!silent && updStatus) {
+            updStatus.textContent = `Установлена актуальная версия (v${resp.localVersion}).`;
+          }
         }
       }
     );
   }
 
-  function setStatus(text) {
-    const el = document.getElementById("ets-status");
-    if (el) el.textContent = text;
+  function openLogPanel() {
+    const logEl = document.getElementById("ets-log");
+    const btn = document.getElementById("ets-toggle-log-btn");
+    if (logEl && !logEl.classList.contains("open")) {
+      logEl.classList.add("open");
+      if (btn) btn.textContent = "Скрыть журнал";
+    }
+  }
+
+  function setStatus(_text) {
+    // Под иконками текст не выводим — все сообщения пишутся только в окно журнала
   }
 
   function appendLog(msg, level = "info") {
@@ -1160,7 +1418,8 @@
   function downloadGarages() {
     const garages = parseGarages(document.getElementById("ets-garages").value);
     if (!garages.length) {
-      setStatus("Поле с гаражными номерами пусто.");
+      appendLog("Поле с гаражными номерами пусто.", "warn");
+      openLogPanel();
       return;
     }
     const blob = new Blob([garages.join("\r\n")], { type: "text/plain;charset=utf-8" });
@@ -1170,7 +1429,7 @@
     a.download = "garages.txt";
     a.click();
     URL.revokeObjectURL(url);
-    setStatus(`Файл garages.txt сохранён (${garages.length} номеров).`);
+    appendLog(`Файл garages.txt сохранён (${garages.length} номеров).`, "ok");
   }
 
   async function waitForDryRunContinue(garage, wbNumber) {
@@ -1186,10 +1445,11 @@
   }
 
   function setControlsRunning(running) {
-    document.getElementById("ets-btn-dry").disabled = running;
-    document.getElementById("ets-btn-run").disabled = running;
-    document.getElementById("ets-btn-tasks").disabled = running;
-    document.getElementById("ets-btn-stop").disabled = !running;
+    const segPl = document.getElementById("ets-seg-pl");
+    const segTasks = document.getElementById("ets-seg-tasks");
+    if (segPl) segPl.disabled = running;
+    if (segTasks) segTasks.disabled = running;
+    updateMainActionButton();
   }
 
   function parseGarages(raw) {
@@ -1215,7 +1475,8 @@
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
-      setStatus("Введите хотя бы один гаражный номер или загрузите .txt файл.");
+      appendLog("Введите хотя бы один гаражный номер или загрузите .txt файл.", "warn");
+      openLogPanel();
       return;
     }
     const truncated = allGarages.length > MAX_VEHICLES;
@@ -1228,16 +1489,18 @@
       returnDateMode: document.getElementById("ets-ret-mode").value || "same",
       returnCustomDate: document.getElementById("ets-ret-date").value || "",
       returnTime: normalizeTime(document.getElementById("ets-ret-time").value, "21:00"),
-      delayMs: Math.max(0, (parseFloat(document.getElementById("ets-delay").value) || 0) * 1000),
+      delayMs: DEFAULT_DELAY_MS,
       dryRun,
     };
 
     if (opts.departureDateMode === "custom" && !isoDateToRu(opts.departureCustomDate)) {
-      setStatus("Выберите дату для поля «Выезд факт.» (режим «Своя дата»).");
+      appendLog("Выберите дату для поля «Выезд факт.» (режим «Своя дата»).", "warn");
+      openLogPanel();
       return;
     }
     if (opts.returnDateMode === "custom" && !isoDateToRu(opts.returnCustomDate)) {
-      setStatus("Выберите дату для поля «Возврат факт.» (режим «Своя дата»).");
+      appendLog("Выберите дату для поля «Возврат факт.» (режим «Своя дата»).", "warn");
+      openLogPanel();
       return;
     }
 
@@ -1260,6 +1523,7 @@
     const okList = [];
     const skippedList = [];
     const errorList = [];
+    updateProgressUI(0, garages.length, 0, 0, 0);
 
     for (let i = 0; i < garages.length; i++) {
       if (stopRequested) {
@@ -1277,6 +1541,7 @@
           const msg = `Гаражный № ${garage} — не найден в фильтре (нет активного ПЛ)`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
+          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
           continue;
         }
 
@@ -1285,12 +1550,14 @@
           const msg = `Гаражный № ${garage} — нет активного ПЛ`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
+          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
           continue;
         }
         if (activeRows.length > 1) {
           const msg = `Гаражный № ${garage} — найдено ${activeRows.length} активных ПЛ, пропущен для безопасности`;
           appendLog(`[ВНИМАНИЕ] ${msg}`, "warn");
           skippedList.push(msg);
+          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
           continue;
         }
 
@@ -1314,6 +1581,8 @@
         } catch (_) {}
       }
 
+      updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+
       if (i < garages.length - 1 && !stopRequested && opts.delayMs > 0) {
         await sleep(opts.delayMs);
       }
@@ -1329,7 +1598,7 @@
       skippedList.forEach((s) => appendLog(`  - ${s}`, "warn"));
     }
 
-    setStatus(`Готово! Успешно: ${okList.length}, пропущено: ${skippedList.length}, ошибок: ${errorList.length}`);
+    setStatus("");
     isRunning = false;
     setControlsRunning(false);
   }
@@ -1343,7 +1612,8 @@
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
-      setStatus("Введите хотя бы один гаражный номер или загрузите .txt файл.");
+      appendLog("Введите хотя бы один гаражный номер или загрузите .txt файл.", "warn");
+      openLogPanel();
       return;
     }
     const truncated = allGarages.length > MAX_VEHICLES;
@@ -1392,6 +1662,7 @@
       // 2. Добавляем все гаражные номера из списка в мультиселект «Гаражный номер»
       const added = [];
       const notFound = [];
+      updateProgressUI(0, garages.length, 0, 0, 0);
 
       for (let i = 0; i < garages.length; i++) {
         if (stopRequested) {
@@ -1409,6 +1680,7 @@
           notFound.push(garage);
           appendLog(`[ПРОПУСК] Гаражный № ${garage} — не найден в фильтре «Задания»`, "warn");
         }
+        updateProgressUI(i + 1, garages.length, added.length, notFound.length, 0);
       }
 
       // Закрываем выпадающий список «Гаражный номер» перед нажатием «Применить»
@@ -1467,7 +1739,7 @@
       if (msg && msg.type === "ETS_TOGGLE_PANEL") {
         createPanelUI();
         const panel = document.getElementById("ets-auto-panel");
-        if (panel) panel.classList.toggle("open");
+        if (panel) setPanelOpen(!panel.classList.contains("open"));
       }
     });
   }

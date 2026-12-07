@@ -1,0 +1,526 @@
+/* ==================== Круглая кнопка над чатом (Вариант A) ==================== */
+#ets-auto-fab-wrap {
+  position: fixed;
+  right: 6px;
+  bottom: 100px;
+  z-index: 2147483646 !important;
+  display: flex;
+  align-items: center;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+#ets-auto-fab-wrap.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.85);
+}
+
+#ets-auto-fab-tip {
+  position: absolute;
+  right: 68px;
+  white-space: nowrap;
+  background: #2f2f2f;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: 4px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+#ets-auto-fab-wrap:hover #ets-auto-fab-tip {
+  opacity: 1;
+}
+
+#ets-auto-fab {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: none;
+  background: #7ab839;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+#ets-auto-fab:hover {
+  background: #6ca630;
+}
+#ets-auto-fab:active {
+  transform: scale(0.95);
+}
+
+#ets-fab-dot {
+  display: none;
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #e53935;
+  border: 2px solid #fff;
+}
+#ets-fab-dot.visible {
+  display: block;
+}
+
+/* ==================== Боковая панель (Сайдбар ЕТС, Вариант 2) ==================== */
+#ets-auto-panel {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 376px;
+  max-width: 95vw;
+  z-index: 2147483647 !important;
+  background: #ffffff;
+  color: #222;
+  border-left: 1px solid #cfcfcf;
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.2);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: hidden;
+}
+
+/* Сжатие интерфейса ЕТС при открытом сайдбаре (синхронно без дёргания) */
+html.ets-sidebar-open body {
+  padding-right: 376px !important;
+  box-sizing: border-box !important;
+  overflow-x: hidden;
+}
+html.ets-sidebar-open #modal_container,
+html.ets-sidebar-open #modal-waybill {
+  right: 376px !important;
+  max-width: calc(100vw - 376px) !important;
+}
+html.ets-sidebar-open #chat21-container,
+html.ets-sidebar-open #chat21-container * {
+  z-index: 100 !important;
+}
+html.ets-sidebar-open #chat21-container {
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+#ets-auto-panel.open {
+  transform: translateX(0);
+}
+#ets-auto-panel * {
+  box-sizing: border-box;
+}
+
+/* Шапка сайдбара — высота подстраивается точно вровень с шапкой ЕТС */
+.ets-p-header {
+  background: #2f2f2f;
+  color: #fff;
+  min-height: 50px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  user-select: none;
+}
+.ets-p-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ets-p-badge {
+  background: #7ab839;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.3px;
+}
+.ets-p-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ets-p-ver-btn {
+  background: #3d3d3d;
+  border: 1px solid #4d4d4d;
+  color: #e0e0e0;
+  font-size: 12px;
+  font-weight: 600;
+  height: 26px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 9px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ets-p-ver-btn:hover,
+.ets-p-ver-btn.active {
+  background: #4f4f4f;
+  border-color: #666;
+  color: #fff;
+}
+.ets-ver-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e53935;
+}
+.ets-ver-dot.visible {
+  display: inline-block;
+}
+.ets-p-close {
+  background: #3d3d3d;
+  border: 1px solid #4d4d4d;
+  color: #e0e0e0;
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ets-p-close:hover {
+  background: #4f4f4f;
+  border-color: #666;
+  color: #fff;
+}
+
+/* Баннер обновления */
+.ets-p-update-banner {
+  display: none;
+  background: #edf7e1;
+  border-bottom: 1px solid #c5e1a5;
+  padding: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #2e5d12;
+  flex-shrink: 0;
+}
+.ets-p-update-banner.visible {
+  display: flex;
+}
+
+/* Сегментированный переключатель ПЛ / Задания */
+.ets-p-tabs-bar {
+  background: #f2f2f2;
+  border-bottom: 1px solid #dcdcdc;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+.ets-p-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #e2e2e2;
+  padding: 2px;
+  border-radius: 4px;
+}
+.ets-p-seg-btn {
+  border: none;
+  background: transparent;
+  color: #555;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.ets-p-seg-btn.active {
+  background: #fff;
+  color: #222;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* Тело сайдбара */
+.ets-p-body {
+  padding: 13px 14px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ets-p-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ets-p-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ets-p-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #333;
+  white-space: nowrap;
+}
+.ets-p-count-badge {
+  background: #deebff;
+  color: #1754a8;
+  font-size: 11.5px;
+  font-weight: 700;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ets-p-mini-btn {
+  border: 1px solid #d4d4d4;
+  background: #f2f2f2;
+  color: #333;
+  border-radius: 3px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin: 0;
+}
+.ets-p-mini-btn:hover {
+  background: #e4e4e4;
+}
+
+.ets-p-input {
+  height: 32px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  color: #222;
+  background: #fff;
+  width: 100%;
+  line-height: 30px;
+}
+select.ets-p-input {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  padding-right: 28px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23555555' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+  cursor: pointer;
+}
+.ets-p-input:focus,
+.ets-p-textarea:focus {
+  outline: none;
+  border-color: #7ab839;
+}
+.ets-p-textarea {
+  width: 100%;
+  height: 112px;
+  border: 1px solid #ccc;
+  border-radius: 3px;
+  padding: 7px 9px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12.5px;
+  color: #222;
+  background: #fff;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.ets-p-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: #333;
+  cursor: pointer;
+  user-select: none;
+}
+.ets-p-check-row input {
+  accent-color: #387c35;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.ets-p-info-card {
+  background: #f7f7f7;
+  border: 1px solid #e0e0e0;
+  border-radius: 3px;
+  padding: 10px 11px;
+  font-size: 12.5px;
+  color: #333;
+  line-height: 1.45;
+}
+
+/* Прогресс и сворачиваемый журнал */
+.ets-p-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+.ets-p-prog-track {
+  width: 100%;
+  height: 7px;
+  background: #e6e6e6;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.ets-p-prog-fill {
+  height: 100%;
+  width: 0%;
+  background: #7ab839;
+  transition: width 0.2s ease;
+}
+.ets-p-counters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.ets-p-pills {
+  display: flex;
+  gap: 5px;
+}
+.ets-pill {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ets-pill-ok { background: #edf7e1; color: #2e7d32; }
+.ets-pill-warn { background: #fff8e1; color: #b26a00; }
+.ets-pill-err { background: #ffebee; color: #c62828; }
+
+.ets-p-link-btn {
+  background: none;
+  border: none;
+  color: #555;
+  text-decoration: underline;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.ets-p-link-btn:hover {
+  color: #222;
+}
+
+.ets-p-status {
+  font-size: 12px;
+  color: #444;
+  line-height: 1.35;
+}
+
+.ets-p-drybar {
+  display: none;
+  background: #fff3e0;
+  border: 1px solid #ffb74d;
+  border-radius: 3px;
+  padding: 9px 10px;
+  flex-direction: column;
+  gap: 7px;
+}
+.ets-p-drybar.visible {
+  display: flex;
+}
+
+.ets-p-log {
+  display: none;
+  background: #222;
+  color: #e6e6e6;
+  border-radius: 3px;
+  padding: 8px 9px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 11.5px;
+  max-height: 155px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+}
+.ets-p-log.open {
+  display: block;
+}
+.ets-log-ok { color: #9ccc65; }
+.ets-log-warn { color: #ffd54f; }
+.ets-log-err { color: #ff8a80; }
+.ets-log-info { color: #cfd8dc; }
+
+/* Кнопки в стиле ЕТС */
+.ets-p-btn {
+  border: none;
+  border-radius: 3px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.12s;
+}
+.ets-p-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ets-p-btn-green { background: #387c35; color: #fff; }
+.ets-p-btn-green:hover:not(:disabled) { background: #2d662b; }
+.ets-p-btn-dark { background: #4d4d4d; color: #fff; }
+.ets-p-btn-dark:hover:not(:disabled) { background: #3a3a3a; }
+.ets-p-btn-red { background: #c62828; color: #fff; }
+.ets-p-btn-red:hover:not(:disabled) { background: #a21e1e; }
+.ets-p-btn-gray { background: #e4e4e4; color: #222; }
+.ets-p-btn-gray:hover:not(:disabled) { background: #d4d4d4; }
+.ets-p-btn-amber { background: #e65100; color: #fff; }
+.ets-p-btn-amber:hover:not(:disabled) { background: #bf4200; }
+
+/* Закреплённый футер сайдбара (как футер модалок ЕТС) */
+.ets-p-footer {
+  background: #efefef;
+  border-top: 1px solid #d9d9d9;
+  padding: 10px 14px;
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ets-p-footer.hidden {
+  display: none;
+}
+
+.ets-p-section-hidden {
+  display: none !important;
+}
