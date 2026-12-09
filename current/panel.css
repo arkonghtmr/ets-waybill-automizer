@@ -1,7 +1,7 @@
 /* ==================== Круглая кнопка над чатом (Вариант A) ==================== */
 #ets-auto-fab-wrap {
   position: fixed;
-  right: 6px;
+  right: 5px;
   bottom: 100px;
   z-index: 2147483646 !important;
   display: flex;
@@ -35,8 +35,8 @@
 }
 
 #ets-auto-fab {
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: none;
   background: #7ab839;
@@ -573,11 +573,17 @@ select.ets-p-input {
   padding: 8px 9px;
   font-family: Consolas, Menlo, monospace;
   font-size: 11.5px;
+  height: 155px;
+  min-height: 155px;
   max-height: 155px;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.45;
+}
+.ets-p-log:empty::before {
+  content: "Журнал пуст — здесь появятся результаты работы.";
+  color: #7c8594;
 }
 .ets-p-log.open {
   display: block;
@@ -613,8 +619,95 @@ select.ets-p-input {
 .ets-p-btn-red:hover:not(:disabled) { background: #a21e1e; }
 .ets-p-btn-gray { background: #e4e4e4; color: #222; }
 .ets-p-btn-gray:hover:not(:disabled) { background: #d4d4d4; }
-.ets-p-btn-amber { background: #e65100; color: #fff; }
-.ets-p-btn-amber:hover:not(:disabled) { background: #bf4200; }
+.ets-p-btn-amber { background: #d97706; color: #fff; }
+.ets-p-btn-amber:hover:not(:disabled) { background: #b45309; }
+.ets-p-btn-soft {
+  background: #ffffff;
+  color: #2c323c;
+  border: 1px solid #cfd5de;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.ets-p-btn-soft:hover:not(:disabled) {
+  background: #f4f6f9;
+  border-color: #b7c0ce;
+  color: #111;
+}
+.ets-p-btn-soft-create .ets-btn-ico { color: #387c35; }
+.ets-p-btn-soft-create:hover:not(:disabled) {
+  background: #f1f8ed;
+  border-color: #9ec989;
+  color: #235321;
+}
+.ets-p-btn-soft-close .ets-btn-ico { color: #b45309; }
+.ets-p-btn-soft-close:hover:not(:disabled) {
+  background: #fef8ee;
+  border-color: #e4ba7a;
+  color: #8a3c07;
+}
+.ets-btn-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ets-btn-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.2px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #f3e4cc;
+  color: #92400e;
+  line-height: 1.2;
+}
+
+/* Компактная пошаговая памятка (сворачиваемая) */
+.ets-p-guide {
+  background: #f6f8fa;
+  border: 1px solid #dfe4ea;
+  border-radius: 4px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  color: #3f4752;
+  line-height: 1.42;
+}
+.ets-p-guide summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 11.5px;
+  color: #2a313a;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+.ets-p-guide summary::-webkit-details-marker {
+  display: none;
+}
+.ets-p-guide summary::after {
+  content: "▾";
+  font-size: 11px;
+  color: #7c8594;
+  transition: transform 0.14s;
+}
+.ets-p-guide:not([open]) summary::after {
+  transform: rotate(-90deg);
+}
+.ets-p-guide-steps {
+  margin: 6px 0 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ets-p-guide-steps li {
+  padding-left: 2px;
+}
+.ets-p-guide-steps b {
+  color: #1f252d;
+}
 
 /* Закреплённый футер сайдбара (как футер модалок ЕТС) */
 .ets-p-footer {
@@ -622,8 +715,18 @@ select.ets-p-input {
   border-top: 1px solid #d9d9d9;
   padding: 10px 14px;
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 7px;
   flex-shrink: 0;
+}
+.ets-p-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+}
+.ets-p-footer-row.hidden {
+  display: none;
 }
 .ets-p-footer.hidden {
   display: none;
@@ -631,6 +734,132 @@ select.ets-p-input {
 
 .ets-p-section-hidden {
   display: none !important;
+}
+
+/* ==================== Вариант B: Пошаговый мастер (Аккордеон) ==================== */
+.ets-wizard-pinned {
+  display: none;
+  background: #f5f6f8;
+  border-bottom: 1px solid #dcdfe4;
+  padding: 10px 14px 9px;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+#ets-auto-panel.ets-layout-wizard .ets-p-tabs-bar {
+  display: none !important;
+}
+#ets-auto-panel.ets-layout-wizard .ets-wizard-pinned.visible {
+  display: flex;
+}
+#ets-auto-panel.ets-layout-wizard .ets-wizard-pinned .ets-p-textarea {
+  height: 68px;
+  min-height: 54px;
+  max-height: 50vh;
+  resize: vertical;
+}
+.ets-sec-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ets-acc-item {
+  border: 1px solid #dfe4ea;
+  border-radius: 5px;
+  background: #ffffff;
+  overflow: hidden;
+  transition: border-color 0.14s;
+}
+.ets-acc-item.open {
+  border-color: #7ab839;
+}
+.ets-acc-head {
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.ets-acc-head:hover {
+  background: rgba(122, 184, 57, 0.06);
+}
+.ets-acc-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ets-acc-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #242b34;
+}
+.ets-acc-chev {
+  font-size: 11px;
+  color: #7c8594;
+  transition: transform 0.14s;
+  flex-shrink: 0;
+}
+.ets-acc-item:not(.open) .ets-acc-chev {
+  transform: rotate(-90deg);
+}
+.ets-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #e9edf2;
+  color: #333c48;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ets-step-num.active {
+  background: #387c35;
+  color: #ffffff;
+}
+.ets-step-num.done {
+  background: #7ab839;
+  color: #ffffff;
+}
+.ets-acc-body {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid #eceff3;
+}
+.ets-acc-item.open .ets-acc-body {
+  display: flex;
+}
+.ets-wiz-muted {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #5a6370;
+}
+#ets-auto-panel.ets-layout-wizard .ets-p-footer .ets-p-counters {
+  flex: 1;
+  min-width: 0;
+  padding-top: 0;
+}
+#ets-auto-panel.ets-layout-wizard .ets-p-footer .ets-pill {
+  min-width: 38px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+#ets-auto-panel.ets-layout-wizard .ets-p-progress-wrap {
+  border-top: none;
+  padding-top: 2px;
 }
 
 /* ==================== Тёмная тема: единая палитра с сайдбаром (нативный Dark Mode) ==================== */
@@ -1288,6 +1517,78 @@ html.ets-dark-theme #ets-auto-panel .ets-p-btn-dark {
 }
 html.ets-dark-theme #ets-auto-panel .ets-p-btn-dark:hover:not(:disabled) {
   background-color: #48505f;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft {
+  background-color: #252a32;
+  border-color: #3a424f;
+  color: #e4e7ec;
+  box-shadow: none;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft:hover:not(:disabled) {
+  background-color: #313844;
+  border-color: #4d5666;
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft-create .ets-btn-ico {
+  color: #81c784;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft-create:hover:not(:disabled) {
+  background-color: #213224;
+  border-color: #426d47;
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft-close .ets-btn-ico {
+  color: #f3b85b;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-btn-soft-close:hover:not(:disabled) {
+  background-color: #332919;
+  border-color: #6b4f22;
+  color: #fff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-btn-tag {
+  background-color: #3a2e14;
+  color: #f3cf86;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-guide {
+  background-color: #22272f;
+  border-color: #323945;
+  color: #c5ccd6;
+}
+html.ets-dark-theme #ets-auto-panel .ets-p-guide summary,
+html.ets-dark-theme #ets-auto-panel .ets-p-guide-steps b {
+  color: #eceff4;
+}
+html.ets-dark-theme #ets-auto-panel .ets-wizard-pinned {
+  background-color: #171a1f;
+  border-bottom-color: #2b3038;
+}
+html.ets-dark-theme #ets-auto-panel .ets-acc-item {
+  background-color: #242931;
+  border-color: #353c47;
+}
+html.ets-dark-theme #ets-auto-panel .ets-acc-item.open {
+  border-color: #7ab839;
+}
+html.ets-dark-theme #ets-auto-panel .ets-acc-title {
+  color: #e4e7ec;
+}
+html.ets-dark-theme #ets-auto-panel .ets-acc-body {
+  border-top-color: #313844;
+}
+html.ets-dark-theme #ets-auto-panel .ets-step-num {
+  background-color: #323946;
+  color: #e4e7ec;
+}
+html.ets-dark-theme #ets-auto-panel .ets-step-num.active {
+  background-color: #387c35;
+  color: #ffffff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-step-num.done {
+  background-color: #7ab839;
+  color: #ffffff;
+}
+html.ets-dark-theme #ets-auto-panel .ets-wiz-muted {
+  color: #a0a8b4;
 }
 html.ets-dark-theme #ets-auto-panel .ets-p-footer {
   background-color: #16191e;
