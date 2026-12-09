@@ -19,12 +19,12 @@ function normalizeRepo(raw) {
   return repo.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
 }
 
-async function fetchRemoteManifest(repo, branch, path) {
+async function fetchRemoteJsonFile(repo, branch, path, fileName) {
   const cleanPath = String(path || "current").replace(/^\/+|\/+$/g, "");
-  const manifestPath = cleanPath ? `${cleanPath}/manifest.json` : "manifest.json";
+  const filePath = cleanPath ? `${cleanPath}/${fileName}` : fileName;
 
   // 1. Сначала пробуем GitHub API (нет 5-минутного кэша raw CDN)
-  const apiUrl = `https://api.github.com/repos/${repo}/contents/${manifestPath}?ref=${encodeURIComponent(branch)}`;
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`;
   try {
     const res = await fetch(apiUrl, {
       cache: "no-store",
@@ -36,12 +36,16 @@ async function fetchRemoteManifest(repo, branch, path) {
   } catch (_) {}
 
   // 2. Резерв: raw.githubusercontent.com
-  const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${manifestPath}?t=${Date.now()}`;
+  const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${filePath}?t=${Date.now()}`;
   const rawRes = await fetch(rawUrl, { cache: "no-store" });
   if (!rawRes.ok) {
     throw new Error(`Сервер обновлений вернул HTTP ${rawRes.status}`);
   }
   return await rawRes.json();
+}
+
+async function fetchRemoteManifest(repo, branch, path) {
+  return fetchRemoteJsonFile(repo, branch, path, "manifest.json");
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -121,12 +125,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const remoteManifest = await fetchRemoteManifest(repo, branch, path);
         const remoteVersion = remoteManifest.version || "0.0.0";
         const hasUpdate = compareVersions(remoteVersion, localVersion) > 0;
+        let changelog = null;
+        if (hasUpdate) {
+          try {
+            changelog = await fetchRemoteJsonFile(repo, branch, path, "changelog.json");
+          } catch (_) {
+            changelog = null;
+          }
+        }
 
         sendResponse({
           ok: true,
           localVersion,
           remoteVersion,
           hasUpdate,
+          changelog,
           repo,
           branch,
           zipUrl: `https://github.com/${repo}/archive/refs/heads/${encodeURIComponent(branch)}.zip`,

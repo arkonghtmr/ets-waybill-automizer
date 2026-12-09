@@ -492,6 +492,31 @@ select.ets-p-input {
   color: #333;
   line-height: 1.45;
 }
+.ets-upd-changelog {
+  display: none;
+  background: #ffffff;
+  border: 1px solid #d4e3cc;
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #2f3742;
+  line-height: 1.45;
+}
+.ets-upd-changelog.visible {
+  display: block;
+}
+.ets-upd-changelog-title {
+  font-weight: 700;
+  color: #2e5d12;
+  margin-bottom: 5px;
+}
+.ets-upd-changelog-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
 /* Прогресс и сворачиваемый журнал */
 .ets-p-progress-wrap {
@@ -967,9 +992,9 @@ html.ets-dark-theme [role="menu"] {
 html.ets-dark-theme ul.dropdown-menu li,
 html.ets-dark-theme ul.dropdown-menu a,
 html.ets-dark-theme [class*="DropdownMenu"] a,
-html.ets-dark-theme [class*="DropdownMenu"] div,
+html.ets-dark-theme [class*="DropdownMenu"] > div,
 html.ets-dark-theme [class*="SubMenu"] a,
-html.ets-dark-theme [class*="SubMenu"] div,
+html.ets-dark-theme [class*="SubMenu"] > div,
 html.ets-dark-theme .ant-dropdown-menu-item,
 html.ets-dark-theme .ant-menu-item,
 html.ets-dark-theme [role="menuitem"] {
@@ -1465,6 +1490,14 @@ html.ets-dark-theme #ets-auto-panel .ets-p-info-card {
   background-color: #242931;
   border-color: #353c47;
   color: #d6dbe3;
+}
+html.ets-dark-theme #ets-auto-panel .ets-upd-changelog {
+  background-color: #1c2026;
+  border-color: #2f5430;
+  color: #d6dbe3;
+}
+html.ets-dark-theme #ets-auto-panel .ets-upd-changelog-title {
+  color: #a5d6a7;
 }
 html.ets-dark-theme #ets-auto-panel #ets-upd-status {
   color: #aeb6c2 !important;

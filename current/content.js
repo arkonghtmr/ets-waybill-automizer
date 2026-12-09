@@ -7,9 +7,10 @@
   const STORAGE_KEY_GH = "ets_auto_gh_v1";
   const STORAGE_KEY_THEME = "ets_auto_theme_v1";
   const STORAGE_KEY_LAYOUT = "ets_auto_layout_v1";
+  const SESSION_KEY_BANNER_DISMISSED = "ets_auto_upd_banner_dismissed_v1";
   const DATE_RE = /\b(\d{2}\.\d{2}\.\d{4})\b/;
   const MAX_VEHICLES = 100;
-  const DEFAULT_DELAY_MS = 1500;
+  const DEFAULT_DELAY_MS = 850;
   const CLOSE_PL_TEST_NO_CONFIRM = false; // При true — принудительно без нажатия «Да» (при false — работает по галочке «Тестовый режим»)
   const DEFAULT_OWN_NEEDS_GARAGES = [
     "10242", "10634", "10687", "11090", "11226", "13187", "13256",
@@ -18,7 +19,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.4.0";
+      : "1.4.1";
 
   let isRunning = false;
   let stopRequested = false;
@@ -31,7 +32,22 @@
   const wizardDoneSteps = new Set();
   let updateCheckedOnce = false;
   let updateAvailable = false;
-  let updateBannerDismissed = false;
+  let updateBannerDismissed = (() => {
+    try {
+      return sessionStorage.getItem(SESSION_KEY_BANNER_DISMISSED) === "1";
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  function dismissUpdateBanner() {
+    updateBannerDismissed = true;
+    try {
+      sessionStorage.setItem(SESSION_KEY_BANNER_DISMISSED, "1");
+    } catch (_) {}
+    const banner = document.getElementById("ets-update-banner");
+    if (banner) banner.classList.remove("visible");
+  }
   let ghConfigCache = { repo: "arkonghtmr/ets-waybill-automizer", branch: "main", path: "current" };
 
   // ---------------------------------------------------------------------------
@@ -132,7 +148,7 @@
     return null;
   }
 
-  async function waitUntilNotLoading(timeoutMs = 20000) {
+  async function waitUntilNotLoading(timeoutMs = 45000) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       if (stopRequested) throw new Error("Остановлено пользователем");
@@ -143,19 +159,22 @@
   }
 
   function findButtonByText(root, exactText) {
-    const buttons = Array.from(root.querySelectorAll("button"));
-    return buttons.find((b) => isVisible(b) && b.textContent.trim() === exactText) || null;
+    const buttons = root.querySelectorAll("button");
+    for (const b of buttons) {
+      if ((b.textContent || "").trim() === exactText && isVisible(b)) return b;
+    }
+    return null;
   }
 
   function findModal() {
     const real = document.getElementById("modal-waybill");
     if (real && isVisible(real)) return real;
-    const dialogs = Array.from(document.querySelectorAll("[role='dialog'], .modal, .modal-dialog"));
-    return (
-      dialogs.find(
-        (d) => isVisible(d) && /путевой лист/i.test(d.textContent || "") && d.id !== "ets-auto-panel"
-      ) || null
-    );
+    const dialogs = document.querySelectorAll("[role='dialog'], .modal, .modal-dialog");
+    for (const d of dialogs) {
+      if (d.id === "ets-auto-panel") continue;
+      if (/путевой лист/i.test(d.textContent || "") && isVisible(d)) return d;
+    }
+    return null;
   }
 
   function findInputByIdOrLabel(root, id, labelText) {
@@ -163,13 +182,12 @@
       const byId = root.querySelector(`#${CSS.escape(id)}`);
       if (byId) return byId;
     }
-    // 1. По <label for="...">
-    const labels = Array.from(root.querySelectorAll("label, span, div"));
+    // 1. По <label for="..."> (сначала дешёвая проверка текста, затем isVisible)
+    const labels = root.querySelectorAll("label, span, div");
     for (const el of labels) {
-      if (!isVisible(el)) continue;
-      // Проверяем прямой текст или текст без вложенных инпутов
       const ownText = el.textContent ? el.textContent.trim() : "";
       if (ownText !== labelText) continue;
+      if (!isVisible(el)) continue;
 
       if (el.tagName === "LABEL" && el.htmlFor) {
         const target = root.querySelector(`#${CSS.escape(el.htmlFor)}`);
@@ -185,20 +203,23 @@
   }
 
   function findVisibleInputsByLabelPrefix(root, prefix) {
-    const candidates = Array.from(root.querySelectorAll("label, span, div"));
+    const candidates = root.querySelectorAll("label, span, div");
     const results = [];
     const seenInputs = new Set();
 
     for (const el of candidates) {
-      if (!isVisible(el)) continue;
-      // Берём максимально глубокий элемент с нужным текстом (например <span> внутри <label>)
-      const hasChildWithSameText = Array.from(el.children).some(
-        (ch) => (ch.textContent || "").trim().startsWith(prefix)
-      );
-      if (hasChildWithSameText) continue;
-
       const text = (el.textContent || "").trim();
       if (!text.startsWith(prefix)) continue;
+      // Берём максимально глубокий элемент с нужным текстом (например <span> внутри <label>)
+      let hasChildWithSameText = false;
+      for (const ch of el.children) {
+        if ((ch.textContent || "").trim().startsWith(prefix)) {
+          hasChildWithSameText = true;
+          break;
+        }
+      }
+      if (hasChildWithSameText) continue;
+      if (!isVisible(el)) continue;
 
       let inp = null;
       const lbl = el.closest("label");
@@ -284,28 +305,29 @@
   // ---------------------------------------------------------------------------
 
   function findEtsFilterToggleButton() {
-    // 1. По id / title / aria-label / тексту (подходит для разных версий и тестового стенда)
-    const direct =
-      document.getElementById("toggleFilterBtn") ||
-      Array.from(document.querySelectorAll("button")).find((b) => {
-        if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
-        const meta = `${b.id || ""} ${b.title || ""} ${b.getAttribute("aria-label") || ""} ${b.textContent || ""}`;
-        return /filter|фильтр/i.test(meta);
-      });
-    if (direct) return direct;
+    const byId = document.getElementById("toggleFilterBtn");
+    if (byId && isVisible(byId)) return byId;
 
-    // 2. По иконке воронки (glyphicon-filter / svg)
-    const byIcon = Array.from(document.querySelectorAll("button")).find((b) => {
-      if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
-      return Boolean(b.querySelector("[class*='filter' i], .glyphicon-filter"));
-    });
-    if (byIcon) return byIcon;
+    const allBtns = document.querySelectorAll("button");
+    for (const b of allBtns) {
+      if (b.closest("#ets-auto-panel")) continue;
+      const meta = `${b.id || ""} ${b.title || ""} ${b.getAttribute("aria-label") || ""} ${b.textContent || ""}`;
+      if (/filter|фильтр/i.test(meta) && isVisible(b)) return b;
+    }
 
-    // 3. По расположению в тулбаре ЕТС: кнопка фильтра [▽] всегда стоит прямо слева от «+ Создать...»
-    const createBtn = Array.from(document.querySelectorAll("button")).find((b) => {
-      if (!isVisible(b) || b.closest("#ets-auto-panel")) return false;
-      return /^\+?\s*создать/i.test((b.textContent || "").trim());
-    });
+    for (const b of allBtns) {
+      if (b.closest("#ets-auto-panel")) continue;
+      if (b.querySelector("[class*='filter' i], .glyphicon-filter") && isVisible(b)) return b;
+    }
+
+    let createBtn = null;
+    for (const b of allBtns) {
+      if (b.closest("#ets-auto-panel")) continue;
+      if (/^\+?\s*создать/i.test((b.textContent || "").trim()) && isVisible(b)) {
+        createBtn = b;
+        break;
+      }
+    }
     if (createBtn) {
       let prev = createBtn.previousElementSibling;
       if (prev && prev.tagName === "BUTTON" && isVisible(prev)) return prev;
@@ -359,9 +381,13 @@
       if (mock && isVisible(mock)) return mock;
     }
 
-    const titles = Array.from(document.querySelectorAll("span, label")).filter(
-      (s) => isVisible(s) && !s.closest("#ets-auto-panel") && (s.textContent || "").trim() === labelText
-    );
+    const titles = [];
+    const spanLabels = document.querySelectorAll("span, label");
+    for (const s of spanLabels) {
+      if ((s.textContent || "").trim() !== labelText) continue;
+      if (s.closest("#ets-auto-panel")) continue;
+      if (isVisible(s)) titles.push(s);
+    }
 
     for (const lbl of titles) {
       const wrapper =
@@ -542,29 +568,49 @@
       viewBtn.click();
       await sleep(300);
       await waitUntilNotLoading();
-      modal = await waitFor(findModal, 12000, 200);
+      modal = await waitFor(findModal, 25000, 200);
       if (modal) return modal;
     }
     throw new Error("Не удалось открыть окно путевого листа.");
   }
 
   function findConfirmCloseYesButton() {
-    // Проверяем, отображается ли на странице окно подтверждения закрытия карточки ПЛ
-    const bodyText = document.body ? document.body.innerText || "" : "";
-    if (!/закрыть карточку пл|не сохраненные|несохраненные|без сохранения|выйти/i.test(bodyText)) {
-      return null;
+    const confirmRe = /закрыть карточку пл|не сохраненные|несохраненные|без сохранения|выйти/i;
+    const dialogRoots = document.querySelectorAll("#prompt, [role='dialog'], [role='alertdialog'], .modal, .ant-modal");
+    let hasConfirmText = false;
+    for (const r of dialogRoots) {
+      if (r.id === "ets-auto-panel" || r.id === "modal-waybill") continue;
+      if (confirmRe.test(r.textContent || "")) {
+        hasConfirmText = true;
+        break;
+      }
+    }
+    if (!hasConfirmText) {
+      const promptEl = document.getElementById("prompt");
+      if (!promptEl || !confirmRe.test(promptEl.textContent || "")) {
+        const anyYes = document.querySelectorAll("button, [role='button'], input[type='button'], input[type='submit']");
+        let foundQuick = false;
+        for (const b of anyYes) {
+          const lbl = (b.tagName === "INPUT" ? b.value : b.textContent || "").trim();
+          if (lbl === "Да" && !b.disabled && !b.closest("#ets-auto-panel")) {
+            foundQuick = true;
+            break;
+          }
+        }
+        if (!foundQuick) return null;
+      }
     }
 
-    // 1. Ищем любую видимую кнопку/ссылку/инпут с текстом «Да» (независимо от вложенности div)
-    const primary = Array.from(
-      document.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']")
-    ).filter((el) => {
-      if (!isVisible(el) || el.disabled || el.closest("#ets-auto-panel")) return false;
+    const primary = [];
+    const btns = document.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']");
+    for (const el of btns) {
+      if (el.disabled) continue;
       const label = (el.tagName === "INPUT" ? el.value : el.textContent || "").trim();
-      return label === "Да";
-    });
+      if (label !== "Да") continue;
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) continue;
+      primary.push(el);
+    }
 
-    // Предпочитаем «Да», рядом с которым есть «Нет»
     for (const el of primary) {
       let p = el.parentElement;
       for (let d = 0; d < 5 && p && p !== document.body; d++) {
@@ -572,14 +618,13 @@
         p = p.parentElement;
       }
     }
-    if (primary.length > 0) return primary[primary.length - 1];
+    if (primary.length > 0 && hasConfirmText) return primary[primary.length - 1];
 
-    // 2. Резерв: конечный элемент div/span с текстом «Да» рядом с «Нет»
-    const leaves = Array.from(document.querySelectorAll("div, span")).filter((el) => {
-      if (el.children.length > 0 || !isVisible(el) || el.closest("#ets-auto-panel")) return false;
-      return (el.textContent || "").trim() === "Да";
-    });
+    const leaves = document.querySelectorAll("div, span");
     for (const el of leaves) {
+      if (el.childElementCount > 0) continue;
+      if ((el.textContent || "").trim() !== "Да") continue;
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) continue;
       let p = el.parentElement;
       for (let d = 0; d < 5 && p && p !== document.body; d++) {
         if (/\bНет\b/.test(p.textContent || "")) return el;
@@ -820,32 +865,32 @@
       return false;
     };
 
-    // 1. Кнопка «Да» в модальном окне подтверждения (#prompt, .ant-modal, новый .modal поверх #modal-waybill)
-    const primary = Array.from(
-      document.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']")
-    ).filter((el) => {
-      if (!isVisible(el) || el.disabled || el.closest("#ets-auto-panel")) return false;
+    const primary = [];
+    const btns = document.querySelectorAll("button, [role='button'], a, input[type='button'], input[type='submit']");
+    for (const el of btns) {
+      if (el.disabled) continue;
       const label = (el.tagName === "INPUT" ? el.value : el.textContent || "").trim();
-      if (label !== "Да") return false;
+      if (label !== "Да") continue;
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) continue;
       const insidePrompt = Boolean(el.closest("#prompt, .ant-modal-confirm, .ant-modal, [role='alertdialog']"));
       const outsideWaybill = !waybillModal || !waybillModal.contains(el);
-      return insidePrompt || outsideWaybill || hasSiblingCancel(el);
-    });
+      if (insidePrompt || outsideWaybill || hasSiblingCancel(el)) primary.push(el);
+    }
 
     for (const el of primary) {
       if (hasSiblingCancel(el)) return el;
     }
     if (primary.length > 0) return primary[primary.length - 1];
 
-    // 2. Резерв: конечный элемент div/span с текстом «Да» рядом с «Нет»/«Отмена»
-    const leaves = Array.from(document.querySelectorAll("div, span")).filter((el) => {
-      if (el.children.length > 0 || !isVisible(el) || el.closest("#ets-auto-panel")) return false;
-      if ((el.textContent || "").trim() !== "Да") return false;
-      return hasSiblingCancel(el);
-    });
-    if (leaves.length > 0) return leaves[leaves.length - 1];
-
-    return null;
+    const leaves = document.querySelectorAll("div, span");
+    let lastLeaf = null;
+    for (const el of leaves) {
+      if (el.childElementCount > 0) continue;
+      if ((el.textContent || "").trim() !== "Да") continue;
+      if (el.closest("#ets-auto-panel") || !isVisible(el)) continue;
+      if (hasSiblingCancel(el)) lastLeaf = el;
+    }
+    return lastLeaf;
   }
 
   function extractVisibleModalErrors(modal) {
@@ -978,7 +1023,7 @@
     }
 
     await waitUntilNotLoading();
-    const closed = await waitFor(() => !findModal(), 10000, 150);
+    const closed = await waitFor(() => !findModal(), 25000, 150);
     if (!closed) {
       const currentModal = findModal();
       const errs = extractVisibleModalErrors(currentModal);
@@ -1035,14 +1080,18 @@
   }
 
   function findSelectContainerInModal(modal, labelRe) {
-    const nodes = Array.from(modal.querySelectorAll("label, span, div"));
+    const nodes = modal.querySelectorAll("label, span, div");
     for (const el of nodes) {
-      if (!isVisible(el)) continue;
       const text = (el.textContent || "").trim();
       if (!text || text.length > 90 || !labelRe.test(text)) continue;
-      // Пропускаем обёртки, у которых есть дочерний элемент с тем же текстом
-      const childHasSame = Array.from(el.children).some((ch) => labelRe.test((ch.textContent || "").trim()));
-      if (childHasSame) continue;
+      let childHasSame = false;
+      for (const ch of el.children) {
+        if (labelRe.test((ch.textContent || "").trim())) {
+          childHasSame = true;
+          break;
+        }
+      }
+      if (childHasSame || !isVisible(el)) continue;
 
       let p = el.parentElement;
       for (let d = 0; d < 4 && p && p !== modal; d++) {
@@ -1167,7 +1216,7 @@
     await sleep(400);
     await waitUntilNotLoading();
 
-    const modal = await waitFor(findModal, 10000, 150);
+    const modal = await waitFor(findModal, 25000, 150);
     if (!modal) {
       throw new Error("Не открылось окно «Создать новый путевой лист».");
     }
@@ -1263,7 +1312,7 @@
     issueBtn.scrollIntoView({ block: "center" });
     issueBtn.click();
     await sleep(700);
-    await waitUntilNotLoading(20000);
+    await waitUntilNotLoading(45000);
 
     // 7. Ждём открытия окна с новым выданным ПЛ (появление кнопки «Просмотр» рядом с «Сохранить»)
     const previewBtn = await waitFor(() => {
@@ -1274,7 +1323,7 @@
         (el) => isVisible(el) && !el.disabled && /^\s*просмотр\s*$/i.test((el.textContent || "").trim())
       );
       return btn || null;
-    }, 15000, 200);
+    }, 30000, 200);
 
     const issuedModal = findModal();
     const wbNumber = extractWaybillNumberFromModal(issuedModal);
@@ -1289,7 +1338,7 @@
     previewBtn.scrollIntoView({ block: "center" });
     previewBtn.click();
     await sleep(700);
-    await waitUntilNotLoading(25000);
+    await waitUntilNotLoading(45000);
     await sleep(1200);
 
     // 9. Выходим из карточки ПЛ с автоподтверждением «Да»
@@ -1317,6 +1366,29 @@
 
   let darkObserver = null;
   let darkPolishTimer = null;
+  let darkNavTimer = null;
+  let darkScannedEls = new WeakSet();
+  let pendingDarkRoots = new Set();
+  let cachedEtsLogo = null;
+  let cachedNavBar = null;
+  let cachedFooterEl = null;
+
+  function findEtsLogoCached() {
+    if (cachedEtsLogo && cachedEtsLogo.isConnected) return cachedEtsLogo;
+    cachedEtsLogo = null;
+    const nodes = document.querySelectorAll("a, div, span");
+    for (const el of nodes) {
+      if (el.childElementCount > 1) continue;
+      if ((el.textContent || "").trim() !== "ЕТС") continue;
+      if (el.closest("#ets-auto-panel")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top <= 4 && r.left <= 20 && r.height >= 38 && r.height <= 80 && r.width > 0) {
+        cachedEtsLogo = el;
+        return el;
+      }
+    }
+    return null;
+  }
 
   function parseRgb(bgStr) {
     const m = String(bgStr || "").match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/);
@@ -1350,103 +1422,146 @@
     document.querySelectorAll(sel).forEach((el) => {
       DARK_MARKER_ATTRS.forEach((a) => el.removeAttribute(a));
     });
+    darkScannedEls = new WeakSet();
+    pendingDarkRoots.clear();
+    cachedNavBar = null;
+    cachedFooterEl = null;
   }
 
-  function polishDarkThemeDOM() {
+  function isIgnoredDarkRoot(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (
+      el.id === "ets-auto-panel" ||
+      el.id === "ets-auto-fab-wrap" ||
+      el.id === "chat21-container" ||
+      el.id === "loadingOverlay"
+    ) {
+      return true;
+    }
+    return Boolean(
+      el.closest("#ets-auto-panel, #ets-auto-fab-wrap, #chat21-container, #loadingOverlay")
+    );
+  }
+
+  function refreshDarkNavbarAndFooter() {
     if (!document.documentElement.classList.contains("ets-dark-theme")) return;
 
-    // 1. Шапка навигации и активная светлая вкладка в ней («Рабочий стол», «Путевые листы», «НСИ»...)
-    const etsLogo = Array.from(document.querySelectorAll("a, div, span")).find((el) => {
-      if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
-      const r = el.getBoundingClientRect();
-      return r.top <= 4 && r.left <= 20 && r.height >= 38 && r.height <= 80 && (el.textContent || "").trim() === "ЕТС";
-    });
+    const writes = [];
+    const removes = [];
+
+    const etsLogo = findEtsLogoCached();
     if (etsLogo) {
-      etsLogo.setAttribute("data-ets-logo", "1");
-      etsLogo.querySelectorAll("*").forEach((ch) => ch.setAttribute("data-ets-logo", "1"));
-      let cur = etsLogo;
-      let navBar = null;
-      for (let d = 0; d < 6 && cur && cur !== document.body; d++) {
-        const r = cur.getBoundingClientRect();
-        if (r.top <= 4 && r.height >= 38 && r.height <= 85 && r.width >= window.innerWidth * 0.5) {
-          navBar = cur;
-        }
-        cur = cur.parentElement;
+      if (!etsLogo.hasAttribute("data-ets-logo")) {
+        writes.push([etsLogo, "data-ets-logo", "1"]);
+        etsLogo.querySelectorAll("*").forEach((ch) => writes.push([ch, "data-ets-logo", "1"]));
       }
-      if (navBar) {
-        navBar.setAttribute("data-ets-dark-navbar", "1");
-        // Сбрасываем старый маркер активной вкладки, чтобы при переходах подсвечивалась только текущая
-        navBar.querySelectorAll("[data-ets-dark-nav-active]").forEach((el) => {
-          el.removeAttribute("data-ets-dark-nav-active");
-        });
-        const navChildren = navBar.querySelectorAll("a, li, div, span, button");
+      if (!cachedNavBar || !cachedNavBar.isConnected) {
+        let cur = etsLogo;
+        let navBar = null;
+        for (let d = 0; d < 6 && cur && cur !== document.body; d++) {
+          const r = cur.getBoundingClientRect();
+          if (r.top <= 4 && r.height >= 38 && r.height <= 85 && r.width >= window.innerWidth * 0.5) {
+            navBar = cur;
+          }
+          cur = cur.parentElement;
+        }
+        cachedNavBar = navBar;
+      }
+      if (cachedNavBar) {
+        if (!cachedNavBar.hasAttribute("data-ets-dark-navbar")) {
+          writes.push([cachedNavBar, "data-ets-dark-navbar", "1"]);
+        }
+        const prevActives = cachedNavBar.querySelectorAll("[data-ets-dark-nav-active]");
+        prevActives.forEach((el) => removes.push([el, "data-ets-dark-nav-active"]));
+
+        const navChildren = cachedNavBar.querySelectorAll("a, li, div, span, button");
         for (const ch of navChildren) {
           if (ch === etsLogo || ch.contains(etsLogo) || etsLogo.contains(ch)) continue;
           const rgb = parseRgb(window.getComputedStyle(ch).backgroundColor);
           if (!rgb) continue;
           if (rgb.r > 180 && rgb.g > 180 && rgb.b > 180) {
-            ch.setAttribute("data-ets-dark-nav-active", "1");
-          } else if (rgb.r >= 32 && rgb.r <= 95 && Math.abs(rgb.r - rgb.g) <= 10 && Math.abs(rgb.g - rgb.b) <= 10) {
-            // Кнопка «Выйти» и тёмно-серые блоки в шапке — в тон новой палитры #1c2026
-            ch.setAttribute("data-ets-nav-subbox", "1");
+            writes.push([ch, "data-ets-dark-nav-active", "1"]);
+          } else if (
+            !ch.hasAttribute("data-ets-nav-subbox") &&
+            rgb.r >= 32 &&
+            rgb.r <= 95 &&
+            Math.abs(rgb.r - rgb.g) <= 10 &&
+            Math.abs(rgb.g - rgb.b) <= 10
+          ) {
+            writes.push([ch, "data-ets-nav-subbox", "1"]);
           }
         }
       }
     }
 
-    // 2. Нижний футер ЕТС
-    const footerEl = Array.from(document.querySelectorAll("footer, div")).find((el) => {
-      if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
-      const r = el.getBoundingClientRect();
-      return (
-        r.height >= 20 &&
-        r.height <= 56 &&
-        Math.abs(r.bottom - window.innerHeight) <= 4 &&
-        r.width >= window.innerWidth * 0.5 &&
-        /версия|техническая поддержка/i.test(el.textContent || "")
-      );
-    });
-    if (footerEl) {
-      footerEl.setAttribute("data-ets-dark-footer", "1");
+    if (!cachedFooterEl || !cachedFooterEl.isConnected) {
+      cachedFooterEl = null;
+      const footerNodes = document.querySelectorAll("footer, #container > div, body > div");
+      for (const el of footerNodes) {
+        if (isIgnoredDarkRoot(el)) continue;
+        const txt = el.textContent || "";
+        if (txt.length > 300 || !/версия|техническая поддержка/i.test(txt)) continue;
+        const r = el.getBoundingClientRect();
+        if (
+          r.height >= 20 &&
+          r.height <= 56 &&
+          Math.abs(r.bottom - window.innerHeight) <= 4 &&
+          r.width >= window.innerWidth * 0.5
+        ) {
+          cachedFooterEl = el;
+          break;
+        }
+      }
+    }
+    if (cachedFooterEl && !cachedFooterEl.hasAttribute("data-ets-dark-footer")) {
+      writes.push([cachedFooterEl, "data-ets-dark-footer", "1"]);
     }
 
-    // 3. Строки таблиц (распознаём оригинальный оттенок: голубые активные ПЛ, коралловые в Реестре ТС, зелёные, обычные)
-    const rows = document.querySelectorAll("tbody tr");
+    for (const [el, attr] of removes) el.removeAttribute(attr);
+    for (const [el, attr, val] of writes) el.setAttribute(attr, val);
+  }
+
+  function polishDarkSubtree(root, deadlineMs) {
+    if (!root || isIgnoredDarkRoot(root)) return;
+
+    const writes = [];
+    const viewW = window.innerWidth;
+
+    const collect = (selector) => {
+      const list = [];
+      if (root.matches && root.matches(selector)) list.push(root);
+      const found = root.querySelectorAll(selector);
+      for (let i = 0; i < found.length; i++) list.push(found[i]);
+      return list;
+    };
+
+    const rows = collect("tbody tr:not([data-ets-row-tint])");
     for (const tr of rows) {
-      if (tr.closest("#ets-auto-panel") || tr.hasAttribute("data-ets-row-tint")) continue;
+      if (performance.now() > deadlineMs) break;
+      if (isIgnoredDarkRoot(tr)) continue;
       let rgb = parseRgb(window.getComputedStyle(tr).backgroundColor);
       if (!rgb) {
         const firstTd = tr.querySelector("td");
         if (firstTd) rgb = parseRgb(window.getComputedStyle(firstTd).backgroundColor);
       }
+      let tint = "default";
       if (rgb) {
-        if (rgb.b > rgb.r + 18 && rgb.b > 150) {
-          tr.setAttribute("data-ets-row-tint", "blue");
-        } else if (rgb.r > 200 && rgb.g > 190 && rgb.b < 185 && rgb.r - rgb.b > 35) {
-          tr.setAttribute("data-ets-row-tint", "yellow");
-        } else if (rgb.r > rgb.b + 18 && rgb.r > 160) {
-          tr.setAttribute("data-ets-row-tint", "red");
-        } else if (rgb.g > rgb.r + 12 && rgb.g > rgb.b + 12 && rgb.g > 150) {
-          tr.setAttribute("data-ets-row-tint", "green");
-        } else {
-          tr.setAttribute("data-ets-row-tint", "default");
-        }
-      } else {
-        tr.setAttribute("data-ets-row-tint", "default");
+        if (rgb.b > rgb.r + 18 && rgb.b > 150) tint = "blue";
+        else if (rgb.r > 200 && rgb.g > 190 && rgb.b < 185 && rgb.r - rgb.b > 35) tint = "yellow";
+        else if (rgb.r > rgb.b + 18 && rgb.r > 160) tint = "red";
+        else if (rgb.g > rgb.r + 12 && rgb.g > rgb.b + 12 && rgb.g > 150) tint = "green";
       }
+      writes.push([tr, "data-ets-row-tint", tint]);
     }
 
-    // 4. Кнопки ЕТС: сохраняем зелёные/красные, прозрачные иконки оставляем прозрачными, остальные — в цвет сайдбара
-    const buttons = document.querySelectorAll("button");
+    const buttons = collect("button");
     for (const btn of buttons) {
-      if (
-        btn.closest("#ets-auto-panel") ||
-        btn.closest("#ets-auto-fab-wrap") ||
-        btn.closest("#chat21-container") ||
-        btn.closest("[data-ets-dark-navbar]")
-      ) {
-        continue;
-      }
+      if (performance.now() > deadlineMs) break;
+      if (darkScannedEls.has(btn)) continue;
+      darkScannedEls.add(btn);
+      if (isIgnoredDarkRoot(btn) || btn.closest("[data-ets-dark-navbar]")) continue;
+
+      let btnKind = null;
       if (
         !btn.hasAttribute("data-ets-btn-dark") &&
         !btn.hasAttribute("data-ets-btn-ghost") &&
@@ -1454,42 +1569,51 @@
         !btn.hasAttribute("data-ets-btn-red")
       ) {
         const rgb = parseRgb(window.getComputedStyle(btn).backgroundColor);
-        if (!rgb) {
-          btn.setAttribute("data-ets-btn-ghost", "1");
-        } else if (rgb.g > rgb.r + 18 && rgb.g > rgb.b + 18) {
-          btn.setAttribute("data-ets-btn-green", "1");
-        } else if (rgb.r > rgb.g + 35 && rgb.r > rgb.b + 35) {
-          btn.setAttribute("data-ets-btn-red", "1");
-        } else {
-          btn.setAttribute("data-ets-btn-dark", "1");
-        }
+        if (!rgb) btnKind = "data-ets-btn-ghost";
+        else if (rgb.g > rgb.r + 18 && rgb.g > rgb.b + 18) btnKind = "data-ets-btn-green";
+        else if (rgb.r > rgb.g + 35 && rgb.r > rgb.b + 35) btnKind = "data-ets-btn-red";
+        else btnKind = "data-ets-btn-dark";
+        writes.push([btn, btnKind, "1"]);
       }
-      // Осветляем чёрные SVG-иконки (например, «Данные по ДУТ») внутри тёмных кнопок
-      if (btn.hasAttribute("data-ets-btn-dark") || btn.hasAttribute("data-ets-btn-ghost")) {
+
+      if (
+        btnKind === "data-ets-btn-dark" ||
+        btnKind === "data-ets-btn-ghost" ||
+        btn.hasAttribute("data-ets-btn-dark") ||
+        btn.hasAttribute("data-ets-btn-ghost")
+      ) {
         const svgs = btn.querySelectorAll("svg");
         for (const svg of svgs) {
-          if (svg.hasAttribute("data-ets-dark-svg-fill") || svg.hasAttribute("data-ets-dark-svg-stroke")) continue;
+          if (darkScannedEls.has(svg)) continue;
+          darkScannedEls.add(svg);
           const shape = svg.querySelector("path, rect, circle, polygon, line, polyline") || svg;
           const st = window.getComputedStyle(shape);
           const fillRgb = parseRgb(st.fill);
           const strokeRgb = parseRgb(st.stroke);
           if (fillRgb && fillRgb.r < 90 && fillRgb.g < 90 && fillRgb.b < 90) {
-            svg.setAttribute("data-ets-dark-svg-fill", "1");
+            writes.push([svg, "data-ets-dark-svg-fill", "1"]);
           }
           if (strokeRgb && strokeRgb.r < 90 && strokeRgb.g < 90 && strokeRgb.b < 90) {
-            svg.setAttribute("data-ets-dark-svg-stroke", "1");
+            writes.push([svg, "data-ets-dark-svg-stroke", "1"]);
           }
         }
       }
     }
 
-    // 5. Светлые фоны страниц, карточки, модалки и всплывающие подменю (НЕ трогаем прозрачные оверлеи .modal!)
-    const containers = document.querySelectorAll("div, section, article, form, fieldset, main, aside, ul, nav, header, footer");
+    if (isRunning) {
+      for (let i = 0; i < writes.length; i++) {
+        const [el, attr, val] = writes[i];
+        el.setAttribute(attr, val);
+      }
+      return;
+    }
+
+    const containers = collect("div, section, article, form, fieldset, main, aside, ul, nav, header");
+    let scannedContainers = 0;
     for (const el of containers) {
+      if (scannedContainers >= 300 || performance.now() > deadlineMs) break;
+      if (darkScannedEls.has(el)) continue;
       if (
-        el.closest("#ets-auto-panel") ||
-        el.closest("#ets-auto-fab-wrap") ||
-        el.closest("#chat21-container") ||
         el.hasAttribute("data-ets-logo") ||
         el.hasAttribute("data-ets-dark-navbar") ||
         el.hasAttribute("data-ets-dark-nav-active") ||
@@ -1501,40 +1625,46 @@
         el.classList.contains("modal-dialog") ||
         el.getAttribute("role") === "dialog" ||
         el.id === "modal-waybill" ||
-        el.id === "modal_container"
+        el.id === "modal_container" ||
+        isIgnoredDarkRoot(el)
       ) {
+        darkScannedEls.add(el);
         continue;
       }
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      if (w < 16 || h < 16) continue;
+      if (el.closest("table")) {
+        darkScannedEls.add(el);
+        continue;
+      }
+      scannedContainers++;
       const st = window.getComputedStyle(el);
       const rgb = parseRgb(st.backgroundColor);
-      if (!rgb || rgb.a < 0.85) continue;
-      // Только светлые нейтральные поверхности (не трогаем цветные бейджи/графики/зелёный логотип)
+      if (!rgb || rgb.a < 0.85) {
+        if (st.display !== "none") darkScannedEls.add(el);
+        continue;
+      }
       const spread = Math.max(rgb.r, rgb.g, rgb.b) - Math.min(rgb.r, rgb.g, rgb.b);
       if (rgb.r > 185 && rgb.g > 185 && rgb.b > 185 && spread <= 28) {
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (w < 16 || h < 16) continue;
+        darkScannedEls.add(el);
         const isFloating = st.position === "absolute" || st.position === "fixed" || el.tagName === "UL";
-        if (!isFloating && w >= window.innerWidth * 0.52) {
-          el.setAttribute("data-ets-dark-bg", "1");
-        } else {
-          el.setAttribute("data-ets-dark-surface", "1");
-        }
+        writes.push([el, !isFloating && w >= viewW * 0.52 ? "data-ets-dark-bg" : "data-ets-dark-surface", "1"]);
+      } else {
+        darkScannedEls.add(el);
       }
     }
 
-    // 6. Остаточный тёмный текст по всей странице (включая порталы «Справка», заголовки виджетов на Рабочем столе, <b> и <a>)
-    const textEls = document.querySelectorAll(
-      "h1, h2, h3, h4, h5, h6, header, span, div, b, strong, li, p, a, label, dt, dd, small"
-    );
+    const textEls = collect("h1, h2, h3, h4, h5, h6, header, span, div, b, strong, li, p, a, label");
+    let scannedText = 0;
     for (const el of textEls) {
+      if (scannedText >= 250 || performance.now() > deadlineMs) break;
+      if (darkScannedEls.has(el) && el.tagName !== "DIV") continue;
       if (
-        el.closest("#ets-auto-panel") ||
-        el.closest("#ets-auto-fab-wrap") ||
-        el.closest("#chat21-container") ||
-        el.closest("table") ||
         el.hasAttribute("data-ets-dark-text") ||
-        el.hasAttribute("data-ets-logo")
+        el.hasAttribute("data-ets-logo") ||
+        el.closest("table") ||
+        isIgnoredDarkRoot(el)
       ) {
         continue;
       }
@@ -1546,41 +1676,87 @@
         }
       }
       if (!hasDirectText) continue;
+      scannedText++;
       const rgb = parseRgb(window.getComputedStyle(el).color);
       if (rgb && rgb.r < 115 && rgb.g < 115 && rgb.b < 115) {
-        el.setAttribute("data-ets-dark-text", "1");
+        writes.push([el, "data-ets-dark-text", "1"]);
       }
+      if (el.tagName !== "DIV") darkScannedEls.add(el);
+    }
+
+    for (let i = 0; i < writes.length; i++) {
+      const [el, attr, val] = writes[i];
+      el.setAttribute(attr, val);
     }
   }
 
-  function scheduleDarkPolish() {
-    if (!document.documentElement.classList.contains("ets-dark-theme")) return;
-    if (darkPolishTimer) clearTimeout(darkPolishTimer);
-    darkPolishTimer = setTimeout(polishDarkThemeDOM, 80);
+  function flushPendingDarkPolish() {
+    darkPolishTimer = null;
+    if (!document.documentElement.classList.contains("ets-dark-theme")) {
+      pendingDarkRoots.clear();
+      return;
+    }
+    const roots = Array.from(pendingDarkRoots);
+    pendingDarkRoots.clear();
+    const deadline = performance.now() + 14;
+    for (const r of roots) {
+      if (!r || !r.isConnected) continue;
+      if (performance.now() > deadline) break;
+      polishDarkSubtree(r, deadline);
+    }
   }
 
-  function handleDarkInteraction() {
+  function polishDarkThemeDOM(targetRoot = null) {
     if (!document.documentElement.classList.contains("ets-dark-theme")) return;
-    scheduleDarkPolish();
+    if (!targetRoot) {
+      refreshDarkNavbarAndFooter();
+      const deadline = performance.now() + 24;
+      polishDarkSubtree(document.body, deadline);
+      return;
+    }
+    pendingDarkRoots.add(targetRoot);
+    if (!darkPolishTimer) {
+      darkPolishTimer = setTimeout(flushPendingDarkPolish, 180);
+    }
+  }
+
+  function handleDarkClick() {
+    if (!document.documentElement.classList.contains("ets-dark-theme") || isRunning) return;
+    if (darkNavTimer) clearTimeout(darkNavTimer);
+    darkNavTimer = setTimeout(() => {
+      darkNavTimer = null;
+      refreshDarkNavbarAndFooter();
+      const modal = findModal();
+      if (modal) polishDarkThemeDOM(modal);
+      const filters = document.querySelector("[class*='EtsFilters'], [class*='FilterPanel']");
+      if (filters && filters.parentElement) polishDarkThemeDOM(filters.parentElement);
+    }, 240);
   }
 
   function startDarkObserver() {
     if (darkObserver) return;
     darkObserver = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        const t = m.target;
-        if (t && t.closest && (t.closest("#ets-auto-panel") || t.closest("#ets-auto-fab-wrap"))) continue;
-        scheduleDarkPolish();
-        return;
+      if (!document.documentElement.classList.contains("ets-dark-theme")) return;
+      let addedAny = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (!m.addedNodes || m.addedNodes.length === 0) continue;
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const node = m.addedNodes[j];
+          if (node.nodeType !== 1 || isIgnoredDarkRoot(node)) continue;
+          pendingDarkRoots.add(node);
+          addedAny = true;
+        }
+      }
+      if (addedAny && !darkPolishTimer) {
+        darkPolishTimer = setTimeout(flushPendingDarkPolish, 200);
       }
     });
     darkObserver.observe(document.body, {
       childList: true,
       subtree: true,
-      attributes: true,
-      attributeFilter: ["class", "style"],
     });
-    document.addEventListener("click", handleDarkInteraction, true);
+    document.addEventListener("click", handleDarkClick, true);
   }
 
   function stopDarkObserver() {
@@ -1588,11 +1764,16 @@
       darkObserver.disconnect();
       darkObserver = null;
     }
-    document.removeEventListener("click", handleDarkInteraction, true);
+    document.removeEventListener("click", handleDarkClick, true);
     if (darkPolishTimer) {
       clearTimeout(darkPolishTimer);
       darkPolishTimer = null;
     }
+    if (darkNavTimer) {
+      clearTimeout(darkNavTimer);
+      darkNavTimer = null;
+    }
+    pendingDarkRoots.clear();
   }
 
   function applyTheme(theme) {
@@ -1618,29 +1799,17 @@
     }
   }
 
-  function markDarkThemeExemptElements() {
-    if (document.documentElement.classList.contains("ets-dark-theme")) {
-      polishDarkThemeDOM();
-    }
-  }
-
   function syncLayoutGeometry() {
     const panel = document.getElementById("ets-auto-panel");
     const fabWrap = document.getElementById("ets-auto-fab-wrap");
-    markDarkThemeExemptElements();
 
-    // 1. Подгоняем высоту шапки сайдбара точно вровень с высотой шапки навигации ЕТС (панель всегда от top: 0 до bottom: 0, без скачков!)
     if (panel) {
       const headerEl = panel.querySelector(".ets-p-header");
       if (headerEl) {
-        const etsLogo = Array.from(document.querySelectorAll("a, div, span")).find((el) => {
-          if (el.closest("#ets-auto-panel") || !isVisible(el)) return false;
-          const r = el.getBoundingClientRect();
-          return r.top <= 4 && r.left <= 20 && r.height >= 38 && r.height <= 80 && (el.textContent || "").trim() === "ЕТС";
-        });
+        const etsLogo = findEtsLogoCached();
         if (etsLogo) {
           const h = Math.round(etsLogo.getBoundingClientRect().height);
-          headerEl.style.height = `${h}px`;
+          if (h >= 38 && h <= 80) headerEl.style.height = `${h}px`;
         }
       }
     }
@@ -1759,16 +1928,8 @@
       item.classList.toggle("open", s === wizardOpenStep);
       const badge = item.querySelector(".ets-step-num");
       if (badge) {
-        if (wizardDoneSteps.has(s)) {
-          badge.className = "ets-step-num done";
-          badge.textContent = "✓";
-        } else if (s === wizardOpenStep) {
-          badge.className = "ets-step-num active";
-          badge.textContent = String(s);
-        } else {
-          badge.className = "ets-step-num";
-          badge.textContent = String(s);
-        }
+        badge.textContent = String(s);
+        badge.className = s === wizardOpenStep ? "ets-step-num active" : "ets-step-num";
       }
     });
   }
@@ -2050,7 +2211,7 @@
         <span id="ets-update-text" style="font-weight:700;"></span>
         <div class="ets-p-update-actions">
           <button class="ets-p-btn ets-p-btn-green" id="ets-update-reload-btn" type="button" style="padding:4px 10px; font-size:12px;">
-            Обновить
+            Подробнее
           </button>
           <button class="ets-p-update-close" id="ets-update-close-btn" type="button" title="Скрыть уведомление" aria-label="Скрыть уведомление">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -2226,15 +2387,16 @@
           <div class="ets-p-info-card" style="display:flex; flex-direction:column; gap:8px;">
             <div class="ets-p-row" style="justify-content: space-between;">
               <span class="ets-p-label">Обновление</span>
-              <span style="font-size:12px; font-weight:700; color:#387c35;">v${CURRENT_VERSION}</span>
+              <span id="ets-upd-remote-ver" style="font-size:12px; font-weight:700; color:#387c35; display:none;"></span>
             </div>
             <div id="ets-upd-status" style="font-size:12px; color:#555;">Нажмите «Проверить обновления».</div>
+            <div class="ets-upd-changelog" id="ets-upd-changelog"></div>
             <div class="ets-p-row">
               <button class="ets-p-btn ets-p-btn-dark" id="ets-btn-check-update" type="button" style="flex:1; padding:6px 8px; font-size:12px;">
                 Проверить обновления
               </button>
               <button class="ets-p-btn ets-p-btn-gray" id="ets-btn-reload-ext" type="button" style="padding:6px 10px; font-size:12px;" title="Перезапустить расширение">
-                ↻ Перезапуск
+                Перезапуск
               </button>
             </div>
           </div>
@@ -2400,6 +2562,7 @@
     document.getElementById("ets-seg-pl").addEventListener("click", () => switchTab("pl"));
     document.getElementById("ets-seg-tasks").addEventListener("click", () => switchTab("tasks"));
     document.getElementById("ets-ver-btn").addEventListener("click", () => {
+      dismissUpdateBanner();
       switchTab(activeTab === "settings" ? prevWorkTab : "settings");
     });
 
@@ -2466,12 +2629,11 @@
       }
     });
     document.getElementById("ets-btn-reload-ext").addEventListener("click", reloadExtensionAndPage);
-    document.getElementById("ets-update-reload-btn").addEventListener("click", runOneClickUpdate);
-    document.getElementById("ets-update-close-btn").addEventListener("click", () => {
-      updateBannerDismissed = true;
-      const banner = document.getElementById("ets-update-banner");
-      if (banner) banner.classList.remove("visible");
+    document.getElementById("ets-update-reload-btn").addEventListener("click", () => {
+      dismissUpdateBanner();
+      switchTab("settings");
     });
+    document.getElementById("ets-update-close-btn").addEventListener("click", dismissUpdateBanner);
 
     // Кнопки шагов и аккордеон пошагового вида (Вариант B)
     document.querySelectorAll("#ets-sec-wizard [data-acc-toggle]").forEach((head) => {
@@ -2512,17 +2674,33 @@
 
     // Автовыравнивание относительно шапки ЕТС, футера и виджета чата (чат может догрузиться позже)
     syncLayoutGeometry();
-    window.addEventListener("resize", syncLayoutGeometry);
-    window.addEventListener("hashchange", () => setTimeout(syncLayoutGeometry, 250));
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(syncLayoutGeometry, 150);
+    });
+    window.addEventListener("hashchange", () =>
+      setTimeout(() => {
+        syncLayoutGeometry();
+        if (document.documentElement.classList.contains("ets-dark-theme")) {
+          refreshDarkNavbarAndFooter();
+        }
+      }, 250)
+    );
     let alignAttempts = 0;
     const alignTimer = setInterval(() => {
       syncLayoutGeometry();
       alignAttempts++;
-      if (alignAttempts >= 12) clearInterval(alignTimer);
+      const fabWrap = document.getElementById("ets-auto-fab-wrap");
+      const aligned = Boolean(fabWrap && fabWrap.style.bottom && cachedEtsLogo);
+      if (aligned || alignAttempts >= 12) clearInterval(alignTimer);
     }, 500);
   }
 
   function reloadExtensionAndPage() {
+    try {
+      sessionStorage.removeItem(SESSION_KEY_BANNER_DISMISSED);
+    } catch (_) {}
     setStatus("Перезапуск расширения...");
     const updStatus = document.getElementById("ets-upd-status");
     if (updStatus) updStatus.textContent = "Перезапуск расширения...";
@@ -2539,7 +2717,6 @@
   }
 
   function runOneClickUpdate() {
-    const btn = document.getElementById("ets-update-reload-btn");
     const settingsBtn = document.getElementById("ets-btn-check-update");
     const updStatus = document.getElementById("ets-upd-status");
     const bannerTxt = document.getElementById("ets-update-text");
@@ -2549,10 +2726,6 @@
     }
 
     const setUpdateBtnsState = (busy) => {
-      if (btn) {
-        btn.disabled = busy;
-        btn.textContent = busy ? "Обновление..." : "Обновить";
-      }
       if (settingsBtn && updateAvailable) {
         settingsBtn.disabled = busy;
         settingsBtn.textContent = busy ? "Обновление..." : "Обновить";
@@ -2600,13 +2773,56 @@
     );
   }
 
-  function setUpdateIndicators(hasUpdate, remoteVersion) {
+  function renderUpdateChangelog(remoteVersion, changelog) {
+    const box = document.getElementById("ets-upd-changelog");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!remoteVersion) {
+      box.classList.remove("visible");
+      return;
+    }
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "ets-upd-changelog-title";
+    titleEl.textContent =
+      changelog && changelog.title
+        ? `Что нового — ${changelog.title}:`
+        : "Что нового:";
+    box.appendChild(titleEl);
+
+    const listEl = document.createElement("ul");
+    listEl.className = "ets-upd-changelog-list";
+    const items =
+      changelog && Array.isArray(changelog.changes) && changelog.changes.length
+        ? changelog.changes
+        : ["Улучшения стабильности и исправления ошибок."];
+    for (const item of items) {
+      const li = document.createElement("li");
+      li.textContent = String(item);
+      listEl.appendChild(li);
+    }
+    box.appendChild(listEl);
+    box.classList.add("visible");
+  }
+
+  function setUpdateIndicators(hasUpdate, remoteVersion, changelog = null) {
     updateAvailable = Boolean(hasUpdate);
     const banner = document.getElementById("ets-update-banner");
     const txt = document.getElementById("ets-update-text");
     const fabDot = document.getElementById("ets-fab-dot");
     const verDot = document.getElementById("ets-ver-dot");
     const settingsBtn = document.getElementById("ets-btn-check-update");
+    const remoteVerEl = document.getElementById("ets-upd-remote-ver");
+
+    if (remoteVerEl) {
+      if (hasUpdate && remoteVersion) {
+        remoteVerEl.textContent = `v${remoteVersion}`;
+        remoteVerEl.style.display = "inline";
+      } else {
+        remoteVerEl.textContent = "";
+        remoteVerEl.style.display = "none";
+      }
+    }
 
     if (banner && txt) {
       if (hasUpdate) {
@@ -2618,6 +2834,7 @@
         banner.classList.remove("visible");
       }
     }
+    renderUpdateChangelog(hasUpdate ? remoteVersion : "", hasUpdate ? changelog : null);
     if (settingsBtn) {
       if (hasUpdate) {
         settingsBtn.textContent = "Обновить";
@@ -2658,12 +2875,12 @@
         }
 
         if (resp.hasUpdate) {
-          setUpdateIndicators(true, resp.remoteVersion);
+          setUpdateIndicators(true, resp.remoteVersion, resp.changelog || null);
           if (updStatus) {
-            updStatus.textContent = `Доступно обновление v${resp.remoteVersion}.`;
+            updStatus.textContent = "Доступно обновление.";
           }
         } else {
-          setUpdateIndicators(false, "");
+          setUpdateIndicators(false, "", null);
           if (!silent && updStatus) {
             updStatus.textContent = "У вас установлена актуальная версия.";
           }
