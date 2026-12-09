@@ -19,7 +19,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "1.4.1";
+      : "2.0.0";
 
   let isRunning = false;
   let stopRequested = false;
@@ -1334,19 +1334,320 @@
       throw new Error(`Новый ПЛ не открылся или не найдена кнопка «Просмотр»${reason}`);
     }
 
-    // 8. Нажимаем «Просмотр» для скачивания файла путёвки и ждём прогрузки
-    previewBtn.scrollIntoView({ block: "center" });
-    previewBtn.click();
-    await sleep(700);
+    // 8. Нажимаем «Просмотр» с перехватом PDF в память (для склейки в один файл и печати)
+    const pdfLabel = wbNumber ? `№ ${garage} (ПЛ ${wbNumber})` : `№ ${garage}`;
+    let pdfBytes = null;
+    let pdfError = null;
+    try {
+      pdfBytes = await captureWaybillPdfWithRetry(previewBtn, pdfLabel, 45000);
+    } catch (err) {
+      pdfError = err && err.message ? err.message : String(err);
+    }
     await waitUntilNotLoading(45000);
-    await sleep(1200);
+    await sleep(400);
 
     // 9. Выходим из карточки ПЛ с автоподтверждением «Да»
     await closeModalIfOpen();
     await waitUntilNotLoading();
     await sleep(300);
 
-    return { wbNumber, transportLabel, dryRun: false };
+    return { wbNumber, transportLabel, dryRun: false, pdfBytes, pdfError };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Мягкое звуковое уведомление о завершении работы (Web Audio API)
+  // ---------------------------------------------------------------------------
+
+  let completionAudioCtx = null;
+
+  function unlockCompletionAudio() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!completionAudioCtx) {
+        completionAudioCtx = new AudioCtx();
+      }
+      if (completionAudioCtx.state === "suspended") {
+        completionAudioCtx.resume().catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  function playCompletionSound() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!completionAudioCtx) {
+        completionAudioCtx = new AudioCtx();
+      }
+      const ctx = completionAudioCtx;
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+
+      const now = ctx.currentTime + 0.02;
+      // Лёгкий приятный мажорный колокольчик (C5 → E5 → G5)
+      const notes = [
+        { freq: 523.25, offset: 0.0, dur: 0.28, peak: 0.11 },
+        { freq: 659.25, offset: 0.11, dur: 0.32, peak: 0.12 },
+        { freq: 783.99, offset: 0.22, dur: 0.46, peak: 0.13 },
+      ];
+
+      notes.forEach((n) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(n.freq, now + n.offset);
+
+        gain.gain.setValueAtTime(0.0001, now + n.offset);
+        gain.gain.linearRampToValueAtTime(n.peak, now + n.offset + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + n.offset + n.dur);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + n.offset);
+        osc.stop(now + n.offset + n.dur + 0.02);
+      });
+    } catch (_) {}
+  }
+
+  function notifyWorkCompleted(title, message) {
+    playCompletionSound();
+    // Системное уведомление показываем только если вкладка в фоне или окно браузера не в фокусе
+    const isBackground = document.hidden || !document.hasFocus();
+    if (!isBackground) return;
+
+    try {
+      if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({
+          type: "ETS_SHOW_NOTIFICATION",
+          title: title || "ЕТС — Автозаполнение ПЛ",
+          message: message || "Работа завершена.",
+        });
+        return;
+      }
+    } catch (_) {}
+
+    // Резерв через стандартный Web Notification API
+    try {
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        new Notification(title || "ЕТС — Автозаполнение ПЛ", {
+          body: message || "Работа завершена.",
+          silent: true,
+        });
+      }
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Перехват PDF путевых листов (page_hook.js), склейка (pdf-lib) и автопечать
+  // ---------------------------------------------------------------------------
+
+  const PDF_CAPTURE_TIMEOUT_MS = 45000;
+
+  function captureWaybillPdfOnce(previewBtn, timeoutMs = PDF_CAPTURE_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const token = `ets_pdf_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      let settled = false;
+      let timer = null;
+      let stopPoll = null;
+
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        if (stopPoll) clearInterval(stopPoll);
+        window.removeEventListener("message", onMessage);
+        window.postMessage(
+          { __etsCmd: true, type: "ETS_CAPTURE_STOP", token },
+          window.location.origin
+        );
+      };
+
+      const finishOk = (bytes) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(bytes);
+      };
+
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      const onMessage = (event) => {
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const data = event.data;
+        if (!data || !data.__etsHook || data.token !== token) return;
+
+        if (data.type === "ETS_PDF_CAPTURED" && data.buffer) {
+          const u8 =
+            data.buffer instanceof ArrayBuffer
+              ? new Uint8Array(data.buffer)
+              : new Uint8Array(data.buffer.buffer || data.buffer);
+          finishOk(u8);
+        } else if (data.type === "ETS_PDF_ERROR") {
+          finishErr(new Error(data.error || "Ошибка перехвата PDF"));
+        }
+      };
+
+      window.addEventListener("message", onMessage);
+
+      // Включаем перехват в MAIN-world скрипте перед кликом по «Просмотр»
+      window.postMessage(
+        { __etsCmd: true, type: "ETS_CAPTURE_START", token },
+        window.location.origin
+      );
+
+      stopPoll = setInterval(() => {
+        if (stopRequested) {
+          finishErr(new Error("Остановлено пользователем"));
+        }
+      }, 150);
+
+      timer = setTimeout(() => {
+        finishErr(new Error(`Таймаут ожидания PDF (${Math.round(timeoutMs / 1000)} сек.)`));
+      }, timeoutMs);
+
+      setTimeout(() => {
+        if (settled) return;
+        try {
+          previewBtn.scrollIntoView({ block: "center" });
+          previewBtn.click();
+        } catch (err) {
+          finishErr(err);
+        }
+      }, 50);
+    });
+  }
+
+  async function captureWaybillPdfWithRetry(previewBtn, label, timeoutMs = PDF_CAPTURE_TIMEOUT_MS) {
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (stopRequested) throw new Error("Остановлено пользователем");
+      try {
+        const bytes = await captureWaybillPdfOnce(previewBtn, timeoutMs);
+        if (!bytes || bytes.byteLength < 100) {
+          throw new Error("Получен пустой PDF-файл");
+        }
+        return bytes;
+      } catch (err) {
+        lastErr = err;
+        if (stopRequested) throw err;
+        if (attempt === 1) {
+          appendLog(`[ПОВТОР PDF] ${label}: ${err.message} — пробую ещё раз...`, "warn");
+          await sleep(800);
+          await waitUntilNotLoading(45000);
+        }
+      }
+    }
+    throw lastErr || new Error("Не удалось перехватить PDF");
+  }
+
+  async function mergeCollectedWaybillPdfs(collectedDocs) {
+    if (!window.PDFLib || !window.PDFLib.PDFDocument) {
+      throw new Error("Библиотека pdf-lib не загружена. Перезагрузите расширение и обновите вкладку ЕТС.");
+    }
+
+    const mergedDoc = await window.PDFLib.PDFDocument.create();
+    let totalPages = 0;
+    let mergedCount = 0;
+    const mergeFailed = [];
+
+    for (const item of collectedDocs) {
+      try {
+        const srcDoc = await window.PDFLib.PDFDocument.load(item.bytes, {
+          ignoreEncryption: true,
+        });
+        const pageIndices = srcDoc.getPageIndices();
+        const copiedPages = await mergedDoc.copyPages(srcDoc, pageIndices);
+        copiedPages.forEach((p) => mergedDoc.addPage(p));
+        totalPages += copiedPages.length;
+        mergedCount++;
+      } catch (err) {
+        mergeFailed.push(item.label);
+        appendLog(`[ОШИБКА СКЛЕЙКИ PDF] ${item.label}: ${err.message || err}`, "err");
+      }
+    }
+
+    if (mergedCount === 0) {
+      throw new Error("Не удалось объединить ни один PDF-файл путевого листа.");
+    }
+
+    const bytes = await mergedDoc.save();
+    return { bytes, docCount: mergedCount, pageCount: totalPages, mergeFailed };
+  }
+
+  function uint8ToBase64(u8) {
+    let bin = "";
+    const step = 0x8000;
+    for (let i = 0; i < u8.length; i += step) {
+      const slice = u8.subarray(i, Math.min(i + step, u8.length));
+      bin += String.fromCharCode.apply(null, slice);
+    }
+    return btoa(bin);
+  }
+
+  function sendMergedPdfToPrintTab(result, autoPrint = true) {
+    return new Promise((resolve, reject) => {
+      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.connect) {
+        reject(new Error("Нет связи с background.js расширения."));
+        return;
+      }
+
+      const port = chrome.runtime.connect({ name: "ETS_PDF_UPLOAD" });
+      let done = false;
+
+      port.onMessage.addListener((resp) => {
+        if (done) return;
+        done = true;
+        try {
+          port.disconnect();
+        } catch (_) {}
+        if (resp && resp.ok) {
+          resolve(resp);
+        } else {
+          reject(new Error((resp && resp.error) || "Не удалось открыть страницу печати."));
+        }
+      });
+
+      port.onDisconnect.addListener(() => {
+        if (!done) {
+          done = true;
+          const errMsg =
+            chrome.runtime.lastError ? chrome.runtime.lastError.message : "Канал передачи PDF закрыт";
+          reject(new Error(errMsg));
+        }
+      });
+
+      port.postMessage({
+        type: "INIT",
+        meta: {
+          filename: result.filename,
+          subtitle: result.subtitle || "",
+          docCount: result.docCount,
+          pageCount: result.pageCount,
+          failedDocs: result.failedDocs || [],
+        },
+      });
+
+      // Передаём чанками по 1.5 МБ (надёжно даже для 100 путевых листов)
+      const CHUNK_SIZE = 1500 * 1024;
+      const bytes = result.bytes;
+      for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+        const slice = bytes.subarray(offset, Math.min(offset + CHUNK_SIZE, bytes.length));
+        port.postMessage({
+          type: "CHUNK",
+          data: uint8ToBase64(slice),
+        });
+      }
+
+      port.postMessage({
+        type: "COMMIT",
+        autoPrint: autoPrint !== false,
+      });
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -2374,7 +2675,7 @@
               <span class="ets-acc-chev">▾</span>
             </div>
             <div class="ets-acc-body">
-              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, скачает через «Просмотр» и закроет карточку.</div>
+              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, соберёт все PDF через «Просмотр» в один файл и отправит на печать.</div>
               <button class="ets-p-btn ets-p-btn-soft ets-p-btn-soft-create" id="ets-wiz-btn-4" type="button" style="width:100%;">
                 <span class="ets-btn-ico">${ICON_PLUS_SVG}</span><span>Создать ПЛ</span>
               </button>
@@ -2992,6 +3293,7 @@
 
   async function runBatch(dryRun) {
     if (isRunning) return;
+    unlockCompletionAudio();
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
@@ -3121,8 +3423,14 @@
     setStatus("");
     isRunning = false;
     setControlsRunning(false);
-    if (!stopRequested && okList.length > 0 && !dryRun) {
-      markWizardStepDone(1);
+    if (!stopRequested) {
+      notifyWorkCompleted(
+        dryRun ? "ЕТС — Тест заполнения ПЛ завершён" : "ЕТС — Заполнение ПЛ завершено",
+        `Успешно: ${okList.length} | Пропущено: ${skippedList.length} | Ошибки: ${errorList.length}`
+      );
+      if (okList.length > 0 && !dryRun) {
+        markWizardStepDone(1);
+      }
     }
   }
 
@@ -3132,6 +3440,7 @@
 
   async function runCloseBatch(dryRun) {
     if (isRunning) return;
+    unlockCompletionAudio();
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
@@ -3236,8 +3545,14 @@
     setStatus("");
     isRunning = false;
     setControlsRunning(false);
-    if (!stopRequested && okList.length > 0 && !effectiveTest) {
-      markWizardStepDone(3);
+    if (!stopRequested) {
+      notifyWorkCompleted(
+        effectiveTest ? "ЕТС — Тест закрытия ПЛ завершён" : "ЕТС — Закрытие ПЛ завершено",
+        `${effectiveTest ? "Проверено" : "Закрыто"}: ${okList.length} | Пропущено: ${skippedList.length} | Ошибки: ${errorList.length}`
+      );
+      if (okList.length > 0 && !effectiveTest) {
+        markWizardStepDone(3);
+      }
     }
   }
 
@@ -3247,6 +3562,7 @@
 
   async function runCreateBatch(dryRun) {
     if (isRunning) return;
+    unlockCompletionAudio();
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
@@ -3263,7 +3579,7 @@
     clearLog();
 
     const ownNeedsSet = await loadOwnNeedsGarages();
-    const modeLabel = dryRun ? "ТЕСТ (без нажатия «Выдать»)" : "СОЗДАНИЕ + ПРОСМОТР";
+    const modeLabel = dryRun ? "ТЕСТ (без нажатия «Выдать»)" : "СОЗДАНИЕ + ОБЩИЙ PDF НА ПЕЧАТЬ";
     appendLog(
       `Старт создания ПЛ: ${garages.length} шт. | ${modeLabel} | Список «для собств. нужд»: ${ownNeedsSet.size} авто`,
       "info"
@@ -3277,6 +3593,8 @@
 
     const okList = [];
     const errorList = [];
+    const collectedPdfs = [];
+    const pdfFailed = [];
     updateProgressUI(0, garages.length, 0, 0, 0);
 
     for (let i = 0; i < garages.length; i++) {
@@ -3292,9 +3610,23 @@
         const res = await createAndIssueWaybill(garage, ownNeedsSet, dryRun);
         const tag = dryRun ? "[ТЕСТ]" : "[OK]";
         const wbPart = res.wbNumber ? ` | ПЛ ${res.wbNumber}` : "";
-        const tail = dryRun ? "форма проверена" : "выдан и скачан (Просмотр)";
-        appendLog(`${tag} № ${garage}${wbPart} | городской, ${res.transportLabel} | ${tail}`, "ok");
-        okList.push(res.wbNumber ? `${garage} (ПЛ ${res.wbNumber})` : garage);
+        const itemLabel = res.wbNumber ? `${garage} (ПЛ ${res.wbNumber})` : garage;
+        let tail = "форма проверена";
+        if (!dryRun) {
+          if (res.pdfBytes) {
+            collectedPdfs.push({ garage, wbNumber: res.wbNumber, label: itemLabel, bytes: res.pdfBytes });
+            const kb = (res.pdfBytes.byteLength / 1024).toFixed(0);
+            tail = `выдан, PDF в памяти (${kb} КБ)`;
+          } else {
+            pdfFailed.push(itemLabel);
+            tail = `выдан, но PDF не перехвачен (${res.pdfError || "нет данных"})`;
+          }
+        }
+        appendLog(
+          `${tag} № ${garage}${wbPart} | городской, ${res.transportLabel} | ${tail}`,
+          !dryRun && !res.pdfBytes ? "warn" : "ok"
+        );
+        okList.push(itemLabel);
       } catch (err) {
         const errMsg = `Гаражный № ${garage} — ${err.message || err}`;
         appendLog(`[ОШИБКА] ${errMsg}`, "err");
@@ -3313,15 +3645,68 @@
 
     appendLog("----------------------------------------", "info");
     appendLog(
-      `ИТОГИ (Создание ПЛ): ${dryRun ? "Проверено" : "Выдано"}: ${okList.length} | Ошибки: ${errorList.length}`,
-      errorList.length ? "warn" : "ok"
+      `ИТОГИ (Создание ПЛ): ${dryRun ? "Проверено" : "Выдано"}: ${okList.length} | В PDF: ${collectedPdfs.length} | Ошибки: ${errorList.length}`,
+      errorList.length || pdfFailed.length ? "warn" : "ok"
     );
+
+    if (!dryRun && collectedPdfs.length > 0) {
+      try {
+        appendLog(`Объединение ${collectedPdfs.length} PDF в один файл...`, "info");
+        setStatus("Склейка PDF...");
+        const merged = await mergeCollectedWaybillPdfs(collectedPdfs);
+        const allFailed = [...pdfFailed, ...(merged.mergeFailed || [])];
+        const now = new Date();
+        const dd = String(now.getDate()).padStart(2, "0");
+        const mm = String(now.getMonth() + 1).padStart(2, "0");
+        const yyyy = now.getFullYear();
+        const filename = `ПЛ_дежурные_${dd}.${mm}.${yyyy}_${merged.docCount}шт.pdf`;
+        const garagesPreview = collectedPdfs.map((x) => x.garage).join(", ");
+        const subtitle = `Гаражные №: ${garagesPreview}`;
+
+        appendLog(
+          `[OK] Склеено ${merged.docCount} ПЛ (${merged.pageCount} стр., ${(merged.bytes.byteLength / 1024).toFixed(0)} КБ) — открываю печать...`,
+          "ok"
+        );
+        if (!stopRequested) {
+          notifyWorkCompleted(
+            "ЕТС — Путевые листы готовы к печати",
+            `Выдано: ${okList.length} | В общем PDF: ${merged.docCount} ПЛ (${merged.pageCount} стр.)`
+          );
+        }
+        await sendMergedPdfToPrintTab(
+          {
+            bytes: merged.bytes,
+            filename,
+            subtitle,
+            docCount: merged.docCount,
+            pageCount: merged.pageCount,
+            failedDocs: allFailed,
+          },
+          true
+        );
+      } catch (err) {
+        appendLog(`[ОШИБКА ПЕЧАТИ] Не удалось объединить/открыть PDF: ${err.message || err}`, "err");
+      }
+    } else if (!dryRun && okList.length > 0 && collectedPdfs.length === 0) {
+      appendLog(
+        "[ВНИМАНИЕ] Ни один PDF не был перехвачен. Обновите страницу ЕТС (F5) после перезагрузки расширения.",
+        "warn"
+      );
+    }
 
     setStatus("");
     isRunning = false;
     setControlsRunning(false);
-    if (!stopRequested && okList.length > 0 && !dryRun) {
-      markWizardStepDone(4);
+    if (!stopRequested) {
+      if (dryRun || collectedPdfs.length === 0) {
+        notifyWorkCompleted(
+          dryRun ? "ЕТС — Тест создания ПЛ завершён" : "ЕТС — Создание ПЛ завершено",
+          `${dryRun ? "Проверено" : "Выдано"}: ${okList.length} | Ошибки: ${errorList.length}`
+        );
+      }
+      if (okList.length > 0 && !dryRun) {
+        markWizardStepDone(4);
+      }
     }
   }
 
@@ -3331,6 +3716,7 @@
 
   async function runTasksFilter() {
     if (isRunning) return;
+    unlockCompletionAudio();
 
     const allGarages = parseGarages(document.getElementById("ets-garages").value);
     if (!allGarages.length) {
@@ -3443,6 +3829,10 @@
           }
           setStatus(
             `Фильтр применён! Авто: ${added.length}/${garages.length}, строк: ${rowsCount}. Отметьте задания вручную.`
+          );
+          notifyWorkCompleted(
+            "ЕТС — Фильтр заданий применён",
+            `Добавлено авто: ${added.length} из ${garages.length} | Строк в таблице: ${rowsCount}`
           );
           markWizardStepDone(2);
         }

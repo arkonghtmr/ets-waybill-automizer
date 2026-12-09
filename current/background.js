@@ -1,3 +1,111 @@
+const DB_NAME = "ets_waybill_pdf_db";
+const DB_VERSION = 1;
+const STORE_NAME = "pdfs";
+
+function openPdfDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: "id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open error"));
+  });
+}
+
+async function saveMergedPdfToDb(record) {
+  const db = await openPdfDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      // Чистим старые записи старше 2 часов
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          if (cursor.value && cursor.value.createdAt && cursor.value.createdAt < cutoff) {
+            cursor.delete();
+          }
+          cursor.continue();
+        }
+      };
+      store.put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("IndexedDB write error"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function base64ToUint8Array(b64) {
+  const bin = atob(b64);
+  const len = bin.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+// Порт передачи объединённого PDF по чанкам из content.js → IndexedDB → print.html
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "ETS_PDF_UPLOAD") return;
+
+  let meta = null;
+  const chunks = [];
+
+  port.onMessage.addListener(async (msg) => {
+    try {
+      if (!msg || !msg.type) return;
+
+      if (msg.type === "INIT") {
+        meta = msg.meta || {};
+        chunks.length = 0;
+        return;
+      }
+
+      if (msg.type === "CHUNK" && typeof msg.data === "string") {
+        chunks.push(base64ToUint8Array(msg.data));
+        return;
+      }
+
+      if (msg.type === "COMMIT") {
+        const blob = new Blob(chunks, { type: "application/pdf" });
+        const id = `pl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+        await saveMergedPdfToDb({
+          id,
+          createdAt: Date.now(),
+          blob,
+          filename: (meta && meta.filename) || "ЕТС_ПЛ.pdf",
+          subtitle: (meta && meta.subtitle) || "",
+          docCount: (meta && meta.docCount) || 0,
+          pageCount: (meta && meta.pageCount) || 0,
+          failedDocs: (meta && meta.failedDocs) || [],
+        });
+
+        const autoPrint = msg.autoPrint !== false;
+        const url = chrome.runtime.getURL(
+          `print.html?id=${encodeURIComponent(id)}${autoPrint ? "&autoprint=1" : ""}`
+        );
+
+        await chrome.tabs.create({ url, active: true });
+        port.postMessage({ ok: true, id });
+      }
+    } catch (err) {
+      try {
+        port.postMessage({ ok: false, error: err.message || String(err) });
+      } catch (_) {}
+    }
+  });
+});
+
 function compareVersions(a, b) {
   const pa = String(a || "0").replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
   const pb = String(b || "0").replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
@@ -57,8 +165,68 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+const notifTabMap = new Map(); // notificationId -> { tabId, windowId }
+
+if (chrome.notifications && chrome.notifications.onClicked) {
+  chrome.notifications.onClicked.addListener(async (notifId) => {
+    const info = notifTabMap.get(notifId);
+    notifTabMap.delete(notifId);
+    try {
+      chrome.notifications.clear(notifId);
+    } catch (_) {}
+    if (!info) return;
+    try {
+      if (info.windowId != null) {
+        await chrome.windows.update(info.windowId, { focused: true });
+      }
+      if (info.tabId != null) {
+        await chrome.tabs.update(info.tabId, { active: true });
+      }
+    } catch (_) {}
+  });
+}
+
+if (chrome.notifications && chrome.notifications.onClosed) {
+  chrome.notifications.onClosed.addListener((notifId) => {
+    notifTabMap.delete(notifId);
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
+
+  if (msg.type === "ETS_SHOW_NOTIFICATION") {
+    try {
+      if (!chrome.notifications || !chrome.notifications.create) {
+        sendResponse({ ok: false, error: "notifications API unavailable" });
+        return;
+      }
+      const id = `ets_done_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const tabId = sender && sender.tab ? sender.tab.id : null;
+      const windowId = sender && sender.tab ? sender.tab.windowId : null;
+      if (tabId != null) {
+        notifTabMap.set(id, { tabId, windowId });
+      }
+      chrome.notifications.create(
+        id,
+        {
+          type: "basic",
+          iconUrl: chrome.runtime.getURL("icon.png"),
+          title: String(msg.title || "ЕТС — Автозаполнение ПЛ"),
+          message: String(msg.message || "Работа завершена."),
+          silent: true, // звук уже проигрывается расширением (мягкий колокольчик)
+          priority: 1,
+        },
+        () => {
+          sendResponse({ ok: !chrome.runtime.lastError, id });
+        }
+      );
+      return true;
+    } catch (err) {
+      sendResponse({ ok: false, error: err.message || String(err) });
+      return;
+    }
+  }
 
   if (msg.type === "ETS_RELOAD_EXTENSION") {
     sendResponse({ ok: true });
