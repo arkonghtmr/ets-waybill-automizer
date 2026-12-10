@@ -19,7 +19,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "2.0.0";
+      : "2.0.1";
 
   let isRunning = false;
   let stopRequested = false;
@@ -1315,7 +1315,7 @@
     await waitUntilNotLoading(45000);
 
     // 7. Ждём открытия окна с новым выданным ПЛ (появление кнопки «Просмотр» рядом с «Сохранить»)
-    const previewBtn = await waitFor(() => {
+    const findPreviewBtn = () => {
       const m = findModal();
       if (!m) return null;
       scrollModalToBottom(m);
@@ -1323,16 +1323,27 @@
         (el) => isVisible(el) && !el.disabled && /^\s*просмотр\s*$/i.test((el.textContent || "").trim())
       );
       return btn || null;
-    }, 30000, 200);
+    };
 
-    const issuedModal = findModal();
-    const wbNumber = extractWaybillNumberFromModal(issuedModal);
+    let previewBtn = await waitFor(findPreviewBtn, 30000, 200);
 
     if (!previewBtn) {
+      const issuedModal = findModal();
       const errs = extractVisibleModalErrors(issuedModal);
       const reason = errs.length ? ` (${errs.join("; ")})` : "";
       throw new Error(`Новый ПЛ не открылся или не найдена кнопка «Просмотр»${reason}`);
     }
+
+    // Даём карточке ПЛ и кнопке «Просмотр» полностью прогрузиться (2 сек.),
+    // иначе при слишком раннем клике вместо скачивания открывается выпадающий список форм
+    await waitUntilNotLoading(45000);
+    await sleep(2000);
+    await waitUntilNotLoading(45000);
+
+    // Перенаходим актуальную кнопку «Просмотр» после прогрузки (React мог перерисовать её)
+    previewBtn = (await waitFor(findPreviewBtn, 10000, 200)) || previewBtn;
+    const issuedModal = findModal();
+    const wbNumber = extractWaybillNumberFromModal(issuedModal);
 
     // 8. Нажимаем «Просмотр» с перехватом PDF в память (для склейки в один файл и печати)
     const pdfLabel = wbNumber ? `№ ${garage} (ПЛ ${wbNumber})` : `№ ${garage}`;
@@ -3151,43 +3162,47 @@
 
   async function checkForUpdates(silent = false) {
     const updStatus = document.getElementById("ets-upd-status");
-    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id || !chrome.runtime.sendMessage) {
       if (!silent && updStatus) updStatus.textContent = "Доступно только в установленном расширении.";
       return;
     }
 
     if (!silent && updStatus) updStatus.textContent = "Проверка обновлений...";
 
-    chrome.runtime.sendMessage(
-      {
-        type: "ETS_CHECK_UPDATE",
-        repo: ghConfigCache.repo,
-        branch: ghConfigCache.branch,
-        path: ghConfigCache.path,
-      },
-      (resp) => {
-        if (chrome.runtime.lastError || !resp) {
-          if (!silent && updStatus) updStatus.textContent = "Не удалось проверить обновления.";
-          return;
-        }
-        if (!resp.ok) {
-          if (!silent && updStatus) updStatus.textContent = `Ошибка проверки: ${resp.error}`;
-          return;
-        }
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "ETS_CHECK_UPDATE",
+          repo: ghConfigCache.repo,
+          branch: ghConfigCache.branch,
+          path: ghConfigCache.path,
+        },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp) {
+            if (!silent && updStatus) updStatus.textContent = "Не удалось проверить обновления.";
+            return;
+          }
+          if (!resp.ok) {
+            if (!silent && updStatus) updStatus.textContent = `Ошибка проверки: ${resp.error}`;
+            return;
+          }
 
-        if (resp.hasUpdate) {
-          setUpdateIndicators(true, resp.remoteVersion, resp.changelog || null);
-          if (updStatus) {
-            updStatus.textContent = "Доступно обновление.";
-          }
-        } else {
-          setUpdateIndicators(false, "", null);
-          if (!silent && updStatus) {
-            updStatus.textContent = "У вас установлена актуальная версия.";
+          if (resp.hasUpdate) {
+            setUpdateIndicators(true, resp.remoteVersion, resp.changelog || null);
+            if (updStatus) {
+              updStatus.textContent = "Доступно обновление.";
+            }
+          } else {
+            setUpdateIndicators(false, "", null);
+            if (!silent && updStatus) {
+              updStatus.textContent = "У вас установлена актуальная версия.";
+            }
           }
         }
-      }
-    );
+      );
+    } catch (_) {
+      if (!silent && updStatus) updStatus.textContent = "Обновите страницу (F5) после перезапуска расширения.";
+    }
   }
 
   function openLogPanel() {
