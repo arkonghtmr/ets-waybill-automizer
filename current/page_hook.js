@@ -215,7 +215,8 @@
     return createStubWindow(token, urlStr);
   };
 
-  // 3. Перехват программного клика по <a href="blob:..." / download> (не засоряет «Загрузки»)
+  // 3. Перехват программного клика по <a href="blob:..." / download>
+  // Перехватываем копию в память для общего PDF, но само скачивание в «Загрузки» НЕ блокируем
   HTMLAnchorElement.prototype.click = function () {
     const token = activeToken;
     if (token) {
@@ -223,7 +224,6 @@
       const dlName = this.getAttribute("download") || "";
       if (href.startsWith("blob:") || this.hasAttribute("download") || /\.pdf(\?|$)/i.test(href)) {
         captureFromUrl(token, href, dlName);
-        return;
       }
     }
     return ORIG_ANCHOR_CLICK.call(this);

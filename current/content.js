@@ -19,7 +19,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "2.0.1";
+      : "2.0.2";
 
   let isRunning = false;
   let stopRequested = false;
@@ -1291,24 +1291,42 @@
       return { wbNumber: "", transportLabel, dryRun: true };
     }
 
-    // 6. Нажимаем кнопку «Выдать»
-    const issueBtn =
-      Array.from(modal.querySelectorAll("button")).find(
-        (b) => isVisible(b) && /^\s*выдать\s*$/i.test((b.textContent || "").trim())
-      ) ||
-      Array.from(modal.querySelectorAll("button")).find(
-        (b) => isVisible(b) && /выдать/i.test((b.textContent || "").trim())
+    // 6. Ждём, пока кнопка «Выдать» станет активной (до 6 сек., чтобы форма успела провалидироваться)
+    await waitUntilNotLoading(45000);
+
+    const findIssueBtn = (m) => {
+      if (!m) return null;
+      return (
+        Array.from(m.querySelectorAll("button")).find(
+          (b) => isVisible(b) && /^\s*выдать\s*$/i.test((b.textContent || "").trim())
+        ) ||
+        Array.from(m.querySelectorAll("button")).find(
+          (b) => isVisible(b) && /выдать/i.test((b.textContent || "").trim())
+        ) ||
+        null
       );
+    };
+
+    const isBtnEnabled = (b) => Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+
+    let issueBtn = await waitFor(() => {
+      const m = findModal() || modal;
+      const b = findIssueBtn(m);
+      return isBtnEnabled(b) ? b : null;
+    }, 6000, 200);
 
     if (!issueBtn) {
-      throw new Error("Не найдена кнопка «Выдать».");
-    }
-    if (issueBtn.disabled || issueBtn.getAttribute("aria-disabled") === "true") {
-      const errs = extractVisibleModalErrors(modal);
+      const m = findModal() || modal;
+      const anyBtn = findIssueBtn(m);
+      if (!anyBtn) {
+        throw new Error("Не найдена кнопка «Выдать».");
+      }
+      const errs = extractVisibleModalErrors(m);
       const reason = errs.length ? ` (${errs.join("; ")})` : " — проверьте водителя и обязательные поля";
       throw new Error(`Кнопка «Выдать» неактивна${reason}`);
     }
 
+    await sleep(300);
     issueBtn.scrollIntoView({ block: "center" });
     issueBtn.click();
     await sleep(700);
@@ -2686,7 +2704,7 @@
               <span class="ets-acc-chev">▾</span>
             </div>
             <div class="ets-acc-body">
-              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, соберёт все PDF через «Просмотр» в один файл и отправит на печать.</div>
+              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, скачает каждый ПЛ через «Просмотр» и сохранит один общий PDF.</div>
               <button class="ets-p-btn ets-p-btn-soft ets-p-btn-soft-create" id="ets-wiz-btn-4" type="button" style="width:100%;">
                 <span class="ets-btn-ico">${ICON_PLUS_SVG}</span><span>Создать ПЛ</span>
               </button>
@@ -3594,7 +3612,7 @@
     clearLog();
 
     const ownNeedsSet = await loadOwnNeedsGarages();
-    const modeLabel = dryRun ? "ТЕСТ (без нажатия «Выдать»)" : "СОЗДАНИЕ + ОБЩИЙ PDF НА ПЕЧАТЬ";
+    const modeLabel = dryRun ? "ТЕСТ (без нажатия «Выдать»)" : "СОЗДАНИЕ + СКАЧИВАНИЕ + ОБЩИЙ PDF";
     appendLog(
       `Старт создания ПЛ: ${garages.length} шт. | ${modeLabel} | Список «для собств. нужд»: ${ownNeedsSet.size} авто`,
       "info"
@@ -3675,32 +3693,39 @@
         const mm = String(now.getMonth() + 1).padStart(2, "0");
         const yyyy = now.getFullYear();
         const filename = `ПЛ_дежурные_${dd}.${mm}.${yyyy}_${merged.docCount}шт.pdf`;
-        const garagesPreview = collectedPdfs.map((x) => x.garage).join(", ");
-        const subtitle = `Гаражные №: ${garagesPreview}`;
+
+        const pdfBlob = new Blob([merged.bytes], { type: "application/pdf" });
+        const pdfUrl = URL.createObjectURL(pdfBlob);
+        const dlLink = document.createElement("a");
+        dlLink.href = pdfUrl;
+        dlLink.download = filename;
+        document.body.appendChild(dlLink);
+        dlLink.click();
+        dlLink.remove();
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(pdfUrl);
+          } catch (_) {}
+        }, 15000);
 
         appendLog(
-          `[OK] Склеено ${merged.docCount} ПЛ (${merged.pageCount} стр., ${(merged.bytes.byteLength / 1024).toFixed(0)} КБ) — открываю печать...`,
+          `[OK] Склеено и скачано: ${filename} (${merged.docCount} ПЛ, ${merged.pageCount} стр., ${(merged.bytes.byteLength / 1024).toFixed(0)} КБ)`,
           "ok"
         );
+        if (allFailed.length > 0) {
+          appendLog(
+            `[ВНИМАНИЕ] Не попали в общий PDF (${allFailed.length} шт.): ${allFailed.join(", ")}`,
+            "warn"
+          );
+        }
         if (!stopRequested) {
           notifyWorkCompleted(
-            "ЕТС — Путевые листы готовы к печати",
+            "ЕТС — Общий PDF путевых листов скачан",
             `Выдано: ${okList.length} | В общем PDF: ${merged.docCount} ПЛ (${merged.pageCount} стр.)`
           );
         }
-        await sendMergedPdfToPrintTab(
-          {
-            bytes: merged.bytes,
-            filename,
-            subtitle,
-            docCount: merged.docCount,
-            pageCount: merged.pageCount,
-            failedDocs: allFailed,
-          },
-          true
-        );
       } catch (err) {
-        appendLog(`[ОШИБКА ПЕЧАТИ] Не удалось объединить/открыть PDF: ${err.message || err}`, "err");
+        appendLog(`[ОШИБКА PDF] Не удалось объединить/скачать общий PDF: ${err.message || err}`, "err");
       }
     } else if (!dryRun && okList.length > 0 && collectedPdfs.length === 0) {
       appendLog(
