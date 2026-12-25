@@ -19,7 +19,7 @@
   const CURRENT_VERSION =
     typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.getManifest
       ? chrome.runtime.getManifest().version
-      : "2.0.2";
+      : "2.0.3";
 
   let isRunning = false;
   let stopRequested = false;
@@ -1332,7 +1332,8 @@
     await sleep(700);
     await waitUntilNotLoading(45000);
 
-    // 7. Ждём открытия окна с новым выданным ПЛ (появление кнопки «Просмотр» рядом с «Сохранить»)
+    // 7. Ждём открытия окна с новым выданным ПЛ (кнопка «Просмотр»)
+    // или уведомления ЕТС, что ТС в ремонте / не может быть выдано без задания
     const findPreviewBtn = () => {
       const m = findModal();
       if (!m) return null;
@@ -1343,10 +1344,65 @@
       return btn || null;
     };
 
-    let previewBtn = await waitFor(findPreviewBtn, 30000, 200);
+    const findRepairBlockToast = () => {
+      const candidates = document.querySelectorAll(
+        "[class*='notification' i], [class*='toast' i], [role='alert'], .alert-warning, .alert-danger"
+      );
+      for (const el of candidates) {
+        if (!isVisible(el) || el.closest("#ets-auto-panel")) continue;
+        const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length > 400) continue;
+        if (/техобслуживание\s+и\s+ремонт|должны\s+быть\s+добавлены\s+задания|направление\s+транспортного\s+средства\s+в\s+ремонт/i.test(txt)) {
+          return txt;
+        }
+      }
+      return "";
+    };
+
+    const waitRes = await waitFor(() => {
+      const repairMsg = findRepairBlockToast();
+      if (repairMsg) return { kind: "repair", msg: repairMsg };
+      const btn = findPreviewBtn();
+      if (btn) return { kind: "preview", btn };
+      return null;
+    }, 30000, 200);
+
+    if (waitRes && waitRes.kind === "repair") {
+      await closeModalIfOpen();
+      await waitUntilNotLoading();
+      await sleep(250);
+      return {
+        skipped: true,
+        reason: "ТС в статусе «Техобслуживание и ремонт» — не выдаётся без задания",
+        wbNumber: "",
+        transportLabel,
+        dryRun: false,
+      };
+    }
+
+    let previewBtn = waitRes && waitRes.kind === "preview" ? waitRes.btn : null;
 
     if (!previewBtn) {
       const issuedModal = findModal();
+      const stillHasIssue = Boolean(findIssueBtn(issuedModal));
+      const modalHdrTxt = issuedModal
+        ? ((issuedModal.querySelector(".modal-header, [class*='ModalHeaderStyled'], h1, h2, h3, h4") || issuedModal).textContent || "")
+        : "";
+      const repairMsg = findRepairBlockToast();
+      if (repairMsg || (stillHasIssue && /возможна\s+корректировка/i.test(modalHdrTxt))) {
+        await closeModalIfOpen();
+        await waitUntilNotLoading();
+        await sleep(250);
+        return {
+          skipped: true,
+          reason: repairMsg
+            ? "ТС в статусе «Техобслуживание и ремонт» — не выдаётся без задания"
+            : "ПЛ не выдан (нет кнопки «Просмотр», осталась кнопка «Выдать» — возможно, ТС в ремонте или требуется задание)",
+          wbNumber: extractWaybillNumberFromModal(issuedModal),
+          transportLabel,
+          dryRun: false,
+        };
+      }
       const errs = extractVisibleModalErrors(issuedModal);
       const reason = errs.length ? ` (${errs.join("; ")})` : "";
       throw new Error(`Новый ПЛ не открылся или не найдена кнопка «Просмотр»${reason}`);
@@ -1606,6 +1662,127 @@
 
     const bytes = await mergedDoc.save();
     return { bytes, docCount: mergedCount, pageCount: totalPages, mergeFailed };
+  }
+
+  // Компактный стандартный генератор ZIP (STORE, CRC-32, UTF-8 имена файлов) — без внешних библиотек
+  const ZIP_CRC32_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function calcCrc32(u8) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < u8.length; i++) {
+      crc = ZIP_CRC32_TABLE[(crc ^ u8[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZipBlob(entries) {
+    // entries: [{ name: string, bytes: Uint8Array }]
+    const enc = new TextEncoder();
+    const now = new Date();
+    const dosTime =
+      ((now.getHours() & 0x1f) << 11) |
+      ((now.getMinutes() & 0x3f) << 5) |
+      ((now.getSeconds() >> 1) & 0x1f);
+    const dosDate =
+      (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+      (((now.getMonth() + 1) & 0x0f) << 5) |
+      (now.getDate() & 0x1f);
+
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBytes = enc.encode(entry.name);
+      const data = entry.bytes instanceof Uint8Array ? entry.bytes : new Uint8Array(entry.bytes);
+      const crc = calcCrc32(data);
+      const size = data.byteLength;
+
+      // Local File Header (30 bytes + name)
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const lhv = new DataView(lh.buffer);
+      lhv.setUint32(0, 0x04034b50, true); // signature
+      lhv.setUint16(4, 20, true); // version needed (2.0)
+      lhv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+      lhv.setUint16(8, 0, true); // compression: STORE
+      lhv.setUint16(10, dosTime, true);
+      lhv.setUint16(12, dosDate, true);
+      lhv.setUint32(14, crc, true);
+      lhv.setUint32(18, size, true);
+      lhv.setUint32(22, size, true);
+      lhv.setUint16(26, nameBytes.length, true);
+      lhv.setUint16(28, 0, true);
+      lh.set(nameBytes, 30);
+
+      localParts.push(lh, data);
+
+      // Central Directory Header (46 bytes + name)
+      const ch = new Uint8Array(46 + nameBytes.length);
+      const chv = new DataView(ch.buffer);
+      chv.setUint32(0, 0x02014b50, true);
+      chv.setUint16(4, 20, true); // version made by
+      chv.setUint16(6, 20, true); // version needed
+      chv.setUint16(8, 0x0800, true); // UTF-8 flag
+      chv.setUint16(10, 0, true); // STORE
+      chv.setUint16(12, dosTime, true);
+      chv.setUint16(14, dosDate, true);
+      chv.setUint32(16, crc, true);
+      chv.setUint32(20, size, true);
+      chv.setUint32(24, size, true);
+      chv.setUint16(28, nameBytes.length, true);
+      chv.setUint16(30, 0, true);
+      chv.setUint16(32, 0, true);
+      chv.setUint16(34, 0, true);
+      chv.setUint16(36, 0, true);
+      chv.setUint32(38, 0, true);
+      chv.setUint32(42, offset, true);
+      ch.set(nameBytes, 46);
+
+      centralParts.push(ch);
+      offset += lh.byteLength + size;
+    }
+
+    let centralSize = 0;
+    for (const c of centralParts) centralSize += c.byteLength;
+
+    // End of Central Directory Record (22 bytes)
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, eocd], { type: "application/zip" });
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const dlLink = document.createElement("a");
+    dlLink.href = url;
+    dlLink.download = filename;
+    document.body.appendChild(dlLink);
+    dlLink.click();
+    dlLink.remove();
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }, 15000);
   }
 
   function uint8ToBase64(u8) {
@@ -2469,7 +2646,93 @@
     updateMainActionButton();
   }
 
-  function updateProgressUI(done, total, okCount, skipCount, errCount) {
+  const pillDetailsState = {
+    okTitle: "Выполнено",
+    skipTitle: "Пропущено",
+    errTitle: "Не выполнены / Ошибки",
+    ok: [],
+    skip: [],
+    err: [],
+  };
+  let activePillTipKey = null;
+  let pillTipHideTimer = null;
+
+  function renderPillTooltipContent(key) {
+    const tip = document.getElementById("ets-pill-tooltip");
+    if (!tip) return;
+    const isOk = key === "ok";
+    const isSkip = key === "skip";
+    const items = isOk ? pillDetailsState.ok : isSkip ? pillDetailsState.skip : pillDetailsState.err;
+    const baseTitle = isOk
+      ? pillDetailsState.okTitle
+      : isSkip
+        ? pillDetailsState.skipTitle
+        : pillDetailsState.errTitle;
+
+    tip.classList.remove("ets-ptip-ok", "ets-ptip-warn", "ets-ptip-err");
+    tip.classList.add(isOk ? "ets-ptip-ok" : isSkip ? "ets-ptip-warn" : "ets-ptip-err");
+
+    tip.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "ets-ptip-head";
+    head.textContent = `${baseTitle} (${items.length})`;
+    tip.appendChild(head);
+
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "ets-ptip-empty";
+      empty.textContent = "Список пуст";
+      tip.appendChild(empty);
+      return;
+    }
+
+    const ul = document.createElement("ul");
+    ul.className = "ets-ptip-list";
+    items.forEach((txt) => {
+      const li = document.createElement("li");
+      li.textContent = txt;
+      ul.appendChild(li);
+    });
+    tip.appendChild(ul);
+  }
+
+  function showPillTooltip(key, anchorEl) {
+    const tip = document.getElementById("ets-pill-tooltip");
+    if (!tip || !anchorEl) return;
+    if (pillTipHideTimer) {
+      clearTimeout(pillTipHideTimer);
+      pillTipHideTimer = null;
+    }
+    activePillTipKey = key;
+    renderPillTooltipContent(key);
+    tip.classList.add("visible");
+
+    const rect = anchorEl.getBoundingClientRect();
+    const tipW = tip.offsetWidth || 240;
+    const tipH = tip.offsetHeight || 80;
+
+    let left = rect.left;
+    const maxLeft = window.innerWidth - tipW - 10;
+    if (left > maxLeft) left = maxLeft;
+    if (left < 10) left = 10;
+
+    let top = rect.top - tipH - 8;
+    if (top < 10) top = rect.bottom + 8;
+
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function scheduleHidePillTooltip() {
+    if (pillTipHideTimer) clearTimeout(pillTipHideTimer);
+    pillTipHideTimer = setTimeout(() => {
+      const tip = document.getElementById("ets-pill-tooltip");
+      if (tip) tip.classList.remove("visible");
+      activePillTipKey = null;
+    }, 130);
+  }
+
+  function updateProgressUI(done, total, okCount, skipCount, errCount, details = null) {
     const box = document.getElementById("ets-prog-box");
     const fill = document.getElementById("ets-prog-fill");
     const pctEl = document.getElementById("ets-prog-pct");
@@ -2477,7 +2740,15 @@
     const cOk = document.getElementById("ets-cnt-ok");
     const cSkip = document.getElementById("ets-cnt-skip");
     const cErr = document.getElementById("ets-cnt-err");
-    const pillsRow = document.getElementById("ets-counters-row");
+
+    if (details) {
+      if (details.okTitle) pillDetailsState.okTitle = details.okTitle;
+      if (details.skipTitle) pillDetailsState.skipTitle = details.skipTitle;
+      if (details.errTitle) pillDetailsState.errTitle = details.errTitle;
+      if (Array.isArray(details.ok)) pillDetailsState.ok = details.ok.slice();
+      if (Array.isArray(details.skip)) pillDetailsState.skip = details.skip.slice();
+      if (Array.isArray(details.err)) pillDetailsState.err = details.err.slice();
+    }
 
     if (box) box.style.display = total > 0 ? "block" : "none";
     const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
@@ -2487,6 +2758,10 @@
     if (cOk) cOk.textContent = `✓ ${okCount}`;
     if (cSkip) cSkip.textContent = `⏭ ${skipCount}`;
     if (cErr) cErr.textContent = `✕ ${errCount}`;
+
+    if (activePillTipKey) {
+      renderPillTooltipContent(activePillTipKey);
+    }
   }
 
   function createPanelUI() {
@@ -2704,7 +2979,7 @@
               <span class="ets-acc-chev">▾</span>
             </div>
             <div class="ets-acc-body">
-              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, скачает каждый ПЛ через «Просмотр» и сохранит один общий PDF.</div>
+              <div class="ets-wiz-muted">Создаст ПЛ (городской + вид перевозки по own_needs_garages.txt), выдаст, соберёт все PDF и скачает общий PDF + ZIP-архив по файлам.</div>
               <button class="ets-p-btn ets-p-btn-soft ets-p-btn-soft-create" id="ets-wiz-btn-4" type="button" style="width:100%;">
                 <span class="ets-btn-ico">${ICON_PLUS_SVG}</span><span>Создать ПЛ</span>
               </button>
@@ -2752,12 +3027,14 @@
 
           <div class="ets-p-counters" id="ets-counters-row">
             <div class="ets-p-pills">
-              <span class="ets-pill ets-pill-ok" id="ets-cnt-ok" title="Успешно">✓ 0</span>
-              <span class="ets-pill ets-pill-warn" id="ets-cnt-skip" title="Пропущено">⏭ 0</span>
-              <span class="ets-pill ets-pill-err" id="ets-cnt-err" title="Ошибки">✕ 0</span>
+              <span class="ets-pill ets-pill-ok" id="ets-cnt-ok">✓ 0</span>
+              <span class="ets-pill ets-pill-warn" id="ets-cnt-skip">⏭ 0</span>
+              <span class="ets-pill ets-pill-err" id="ets-cnt-err">✕ 0</span>
             </div>
             <button class="ets-p-link-btn" id="ets-toggle-log-btn" type="button">Показать журнал</button>
           </div>
+
+          <div id="ets-pill-tooltip" role="tooltip"></div>
 
           <div class="ets-p-log" id="ets-log"></div>
         </div>
@@ -2790,6 +3067,27 @@
       </div>
     `;
     document.body.appendChild(panel);
+
+    // Всплывающие подсказки со списком машин при наведении на счётчики (✓ / ⏭ / ✕)
+    const pillTipEl = document.getElementById("ets-pill-tooltip");
+    [
+      ["ok", document.getElementById("ets-cnt-ok")],
+      ["skip", document.getElementById("ets-cnt-skip")],
+      ["err", document.getElementById("ets-cnt-err")],
+    ].forEach(([key, el]) => {
+      if (!el) return;
+      el.addEventListener("mouseenter", () => showPillTooltip(key, el));
+      el.addEventListener("mouseleave", scheduleHidePillTooltip);
+    });
+    if (pillTipEl) {
+      pillTipEl.addEventListener("mouseenter", () => {
+        if (pillTipHideTimer) {
+          clearTimeout(pillTipHideTimer);
+          pillTipHideTimer = null;
+        }
+      });
+      pillTipEl.addEventListener("mouseleave", scheduleHidePillTooltip);
+    }
 
     // Восстановление сохранённых данных
     const garagesEl = document.getElementById("ets-garages");
@@ -3378,7 +3676,16 @@
     const okList = [];
     const skippedList = [];
     const errorList = [];
-    updateProgressUI(0, garages.length, 0, 0, 0);
+    const syncFillProgress = (done) =>
+      updateProgressUI(done, garages.length, okList.length, skippedList.length, errorList.length, {
+        okTitle: dryRun ? "Проверено" : "Заполнено",
+        skipTitle: "Пропущено",
+        errTitle: "Ошибки",
+        ok: okList,
+        skip: skippedList,
+        err: errorList,
+      });
+    syncFillProgress(0);
 
     for (let i = 0; i < garages.length; i++) {
       if (stopRequested) {
@@ -3396,7 +3703,7 @@
           const msg = `Гаражный № ${garage} — не найден в фильтре (нет активного ПЛ)`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncFillProgress(i + 1);
           continue;
         }
 
@@ -3405,14 +3712,14 @@
           const msg = `Гаражный № ${garage} — нет активного ПЛ`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncFillProgress(i + 1);
           continue;
         }
         if (activeRows.length > 1) {
           const msg = `Гаражный № ${garage} — найдено ${activeRows.length} активных ПЛ, пропущен для безопасности`;
           appendLog(`[ВНИМАНИЕ] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncFillProgress(i + 1);
           continue;
         }
 
@@ -3436,7 +3743,7 @@
         } catch (_) {}
       }
 
-      updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+      syncFillProgress(i + 1);
 
       if (i < garages.length - 1 && !stopRequested && opts.delayMs > 0) {
         await sleep(opts.delayMs);
@@ -3449,8 +3756,12 @@
       errorList.length ? "warn" : "ok"
     );
     if (skippedList.length) {
-      appendLog("Пропущены:", "warn");
+      appendLog(`Пропущены (${skippedList.length}):`, "warn");
       skippedList.forEach((s) => appendLog(`  - ${s}`, "warn"));
+    }
+    if (errorList.length) {
+      appendLog(`Ошибки (${errorList.length}):`, "err");
+      errorList.forEach((e) => appendLog(`  - ${e}`, "err"));
     }
 
     setStatus("");
@@ -3502,7 +3813,16 @@
     const okList = [];
     const skippedList = [];
     const errorList = [];
-    updateProgressUI(0, garages.length, 0, 0, 0);
+    const syncCloseProgress = (done) =>
+      updateProgressUI(done, garages.length, okList.length, skippedList.length, errorList.length, {
+        okTitle: effectiveTest ? "Проверено" : "Закрыто",
+        skipTitle: "Пропущено",
+        errTitle: "Ошибки",
+        ok: okList,
+        skip: skippedList,
+        err: errorList,
+      });
+    syncCloseProgress(0);
 
     for (let i = 0; i < garages.length; i++) {
       if (stopRequested) {
@@ -3519,7 +3839,7 @@
           const msg = `Гаражный № ${garage} — не найден в фильтре (нет активного ПЛ)`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncCloseProgress(i + 1);
           continue;
         }
 
@@ -3528,14 +3848,14 @@
           const msg = `Гаражный № ${garage} — нет активного ПЛ`;
           appendLog(`[ПРОПУСК] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncCloseProgress(i + 1);
           continue;
         }
         if (activeRows.length > 1) {
           const msg = `Гаражный № ${garage} — найдено ${activeRows.length} активных ПЛ, пропущен для безопасности`;
           appendLog(`[ВНИМАНИЕ] ${msg}`, "warn");
           skippedList.push(msg);
-          updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+          syncCloseProgress(i + 1);
           continue;
         }
 
@@ -3558,7 +3878,7 @@
         } catch (_) {}
       }
 
-      updateProgressUI(i + 1, garages.length, okList.length, skippedList.length, errorList.length);
+      syncCloseProgress(i + 1);
 
       if (i < garages.length - 1 && !stopRequested) {
         await sleep(DEFAULT_DELAY_MS);
@@ -3571,8 +3891,12 @@
       errorList.length ? "warn" : "ok"
     );
     if (skippedList.length) {
-      appendLog("Пропущены:", "warn");
+      appendLog(`Пропущены (${skippedList.length}):`, "warn");
       skippedList.forEach((s) => appendLog(`  - ${s}`, "warn"));
+    }
+    if (errorList.length) {
+      appendLog(`Ошибки (${errorList.length}):`, "err");
+      errorList.forEach((e) => appendLog(`  - ${e}`, "err"));
     }
 
     setStatus("");
@@ -3625,14 +3949,28 @@
     }
 
     const okList = [];
+    const skippedList = [];
     const errorList = [];
     const collectedPdfs = [];
     const pdfFailed = [];
-    updateProgressUI(0, garages.length, 0, 0, 0);
+    const syncCreateProgress = (done) =>
+      updateProgressUI(done, garages.length, okList.length, skippedList.length, errorList.length, {
+        okTitle: dryRun ? "Проверено" : "Выпущено",
+        skipTitle: "Пропущено",
+        errTitle: "Не выдались / Ошибки",
+        ok: okList,
+        skip: skippedList,
+        err: errorList,
+      });
+    syncCreateProgress(0);
 
     for (let i = 0; i < garages.length; i++) {
       if (stopRequested) {
         appendLog("Остановлено пользователем.", "warn");
+        for (let j = i; j < garages.length; j++) {
+          skippedList.push(`Гаражный № ${garages[j]} — пропущен (остановлено)`);
+        }
+        syncCreateProgress(i);
         break;
       }
 
@@ -3641,6 +3979,16 @@
 
       try {
         const res = await createAndIssueWaybill(garage, ownNeedsSet, dryRun);
+        if (res && res.skipped) {
+          const skipMsg = `Гаражный № ${garage} — ${res.reason}`;
+          appendLog(`[ПРОПУСК] ${skipMsg}`, "warn");
+          skippedList.push(skipMsg);
+          syncCreateProgress(i + 1);
+          if (i < garages.length - 1 && !stopRequested) {
+            await sleep(DEFAULT_DELAY_MS);
+          }
+          continue;
+        }
         const tag = dryRun ? "[ТЕСТ]" : "[OK]";
         const wbPart = res.wbNumber ? ` | ПЛ ${res.wbNumber}` : "";
         const itemLabel = res.wbNumber ? `${garage} (ПЛ ${res.wbNumber})` : garage;
@@ -3669,7 +4017,7 @@
         } catch (_) {}
       }
 
-      updateProgressUI(i + 1, garages.length, okList.length, 0, errorList.length);
+      syncCreateProgress(i + 1);
 
       if (i < garages.length - 1 && !stopRequested) {
         await sleep(DEFAULT_DELAY_MS);
@@ -3678,9 +4026,20 @@
 
     appendLog("----------------------------------------", "info");
     appendLog(
-      `ИТОГИ (Создание ПЛ): ${dryRun ? "Проверено" : "Выдано"}: ${okList.length} | В PDF: ${collectedPdfs.length} | Ошибки: ${errorList.length}`,
-      errorList.length || pdfFailed.length ? "warn" : "ok"
+      `ИТОГИ (Создание ПЛ): ${dryRun ? "Проверено" : "Выдано"}: ${okList.length} | В PDF: ${collectedPdfs.length} | Пропущено: ${skippedList.length} | Не выдались: ${errorList.length}`,
+      errorList.length || pdfFailed.length || skippedList.length ? "warn" : "ok"
     );
+    if (okList.length) {
+      appendLog(`${dryRun ? "Проверены" : "Выпущены"} (${okList.length}): ${okList.join(", ")}`, "ok");
+    }
+    if (skippedList.length) {
+      appendLog(`Пропущены (${skippedList.length}):`, "warn");
+      skippedList.forEach((s) => appendLog(`  - ${s}`, "warn"));
+    }
+    if (errorList.length) {
+      appendLog(`Не выпустились / Ошибки (${errorList.length}):`, "err");
+      errorList.forEach((e) => appendLog(`  - ${e}`, "err"));
+    }
 
     if (!dryRun && collectedPdfs.length > 0) {
       try {
@@ -3692,26 +4051,37 @@
         const dd = String(now.getDate()).padStart(2, "0");
         const mm = String(now.getMonth() + 1).padStart(2, "0");
         const yyyy = now.getFullYear();
-        const filename = `ПЛ_дежурные_${dd}.${mm}.${yyyy}_${merged.docCount}шт.pdf`;
+        const baseName = `ПЛ_дежурные_${dd}.${mm}.${yyyy}_${merged.docCount}шт`;
+        const pdfFilename = `${baseName}.pdf`;
+        const zipFilename = `${baseName}.zip`;
 
+        // 1. Скачиваем общий объединённый PDF
         const pdfBlob = new Blob([merged.bytes], { type: "application/pdf" });
-        const pdfUrl = URL.createObjectURL(pdfBlob);
-        const dlLink = document.createElement("a");
-        dlLink.href = pdfUrl;
-        dlLink.download = filename;
-        document.body.appendChild(dlLink);
-        dlLink.click();
-        dlLink.remove();
-        setTimeout(() => {
-          try {
-            URL.revokeObjectURL(pdfUrl);
-          } catch (_) {}
-        }, 15000);
-
+        triggerBlobDownload(pdfBlob, pdfFilename);
         appendLog(
-          `[OK] Склеено и скачано: ${filename} (${merged.docCount} ПЛ, ${merged.pageCount} стр., ${(merged.bytes.byteLength / 1024).toFixed(0)} КБ)`,
+          `[OK] Скачан общий PDF: ${pdfFilename} (${merged.docCount} ПЛ, ${merged.pageCount} стр., ${(merged.bytes.byteLength / 1024).toFixed(0)} КБ)`,
           "ok"
         );
+
+        // 2. Собираем и скачиваем ZIP-архив с исходными отдельными PDF по машинам
+        await sleep(450);
+        const usedNames = new Map();
+        const zipEntries = collectedPdfs.map((item) => {
+          const safeGarage = String(item.garage || "auto").replace(/[^\wА-Яа-яЁё.-]/g, "_");
+          const safeWb = item.wbNumber ? `_ПЛ_${String(item.wbNumber).replace(/[^\w.-]/g, "")}` : "";
+          const rawBase = `${safeGarage}${safeWb}`;
+          const cnt = (usedNames.get(rawBase) || 0) + 1;
+          usedNames.set(rawBase, cnt);
+          const finalName = cnt === 1 ? `${rawBase}.pdf` : `${rawBase}_${cnt}.pdf`;
+          return { name: finalName, bytes: item.bytes };
+        });
+        const zipBlob = buildZipBlob(zipEntries);
+        triggerBlobDownload(zipBlob, zipFilename);
+        appendLog(
+          `[OK] Скачан архив по файлам: ${zipFilename} (${zipEntries.length} файлов, ${(zipBlob.size / 1024).toFixed(0)} КБ)`,
+          "ok"
+        );
+
         if (allFailed.length > 0) {
           appendLog(
             `[ВНИМАНИЕ] Не попали в общий PDF (${allFailed.length} шт.): ${allFailed.join(", ")}`,
@@ -3720,12 +4090,12 @@
         }
         if (!stopRequested) {
           notifyWorkCompleted(
-            "ЕТС — Общий PDF путевых листов скачан",
-            `Выдано: ${okList.length} | В общем PDF: ${merged.docCount} ПЛ (${merged.pageCount} стр.)`
+            "ЕТС — Путевые листы скачаны (PDF + ZIP)",
+            `Выдано: ${okList.length} | В PDF и архиве: ${merged.docCount} ПЛ (${merged.pageCount} стр.)`
           );
         }
       } catch (err) {
-        appendLog(`[ОШИБКА PDF] Не удалось объединить/скачать общий PDF: ${err.message || err}`, "err");
+        appendLog(`[ОШИБКА PDF] Не удалось объединить/скачать файлы: ${err.message || err}`, "err");
       }
     } else if (!dryRun && okList.length > 0 && collectedPdfs.length === 0) {
       appendLog(
@@ -3810,7 +4180,14 @@
       // 2. Добавляем все гаражные номера из списка в мультиселект «Гаражный номер»
       const added = [];
       const notFound = [];
-      updateProgressUI(0, garages.length, 0, 0, 0);
+      updateProgressUI(0, garages.length, 0, 0, 0, {
+        okTitle: "Добавлены в фильтр",
+        skipTitle: "Не найдены в фильтре",
+        errTitle: "Ошибки",
+        ok: [],
+        skip: [],
+        err: [],
+      });
 
       for (let i = 0; i < garages.length; i++) {
         if (stopRequested) {
@@ -3828,7 +4205,14 @@
           notFound.push(garage);
           appendLog(`[ПРОПУСК] Гаражный № ${garage} — не найден в фильтре «Задания»`, "warn");
         }
-        updateProgressUI(i + 1, garages.length, added.length, notFound.length, 0);
+        updateProgressUI(i + 1, garages.length, added.length, notFound.length, 0, {
+          okTitle: "Добавлены в фильтр",
+          skipTitle: "Не найдены в фильтре",
+          errTitle: "Ошибки",
+          ok: added,
+          skip: notFound,
+          err: [],
+        });
       }
 
       // Закрываем выпадающий список «Гаражный номер» перед нажатием «Применить»

@@ -216,7 +216,7 @@
   };
 
   // 3. Перехват программного клика по <a href="blob:..." / download>
-  // Перехватываем копию в память для общего PDF, но само скачивание в «Загрузки» НЕ блокируем
+  // Отдельные путёвки не скачиваем в «Загрузки» — собираем в память для одного итогового PDF
   HTMLAnchorElement.prototype.click = function () {
     const token = activeToken;
     if (token) {
@@ -224,6 +224,7 @@
       const dlName = this.getAttribute("download") || "";
       if (href.startsWith("blob:") || this.hasAttribute("download") || /\.pdf(\?|$)/i.test(href)) {
         captureFromUrl(token, href, dlName);
+        return;
       }
     }
     return ORIG_ANCHOR_CLICK.call(this);
